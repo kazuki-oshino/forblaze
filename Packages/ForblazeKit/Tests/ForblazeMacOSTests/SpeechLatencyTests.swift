@@ -48,16 +48,20 @@ struct SpeechLatencyTests {
         #expect(tracker.values[.unmeasuredResults]==2)
     }
     @Test func resamplingKeepsTheSourceTimelineWithinTwoMilliseconds() async throws {
-        let format=try #require(AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:16000,channels:1,interleaved:false))
+        let format=try #require(AVAudioFormat(commonFormat:.pcmFormatInt16,sampleRate:16000,channels:1,interleaved:false))
         let converter=try AudioConversion(target:AudioFormatDescription(format))
         var input=Array(repeating:Float.zero,count:9600);input[4800]=1
         var output:[Float]=[]
+        func append(_ buffer:AVAudioPCMBuffer) throws {
+            let channels=try #require(buffer.int16ChannelData)
+            output += UnsafeBufferPointer(start:channels[0],count:Int(buffer.frameLength)).map(Float.init)
+        }
         for offset in stride(from:0,to:input.count,by:2400) {
             if let value=try await converter.convert(AudioSamples(sampleRate:48000,channels:[Array(input[offset..<offset+2400])])) {
-                output += Array(UnsafeBufferPointer(start:value.buffer.floatChannelData![0],count:Int(value.buffer.frameLength)))
+                try append(value.buffer)
             }
         }
-        for value in try await converter.finish() {output += Array(UnsafeBufferPointer(start:value.buffer.floatChannelData![0],count:Int(value.buffer.frameLength)))}
+        for value in try await converter.finish() {try append(value.buffer)}
         let peak=try #require(output.indices.max(by:{abs(output[$0])<abs(output[$1])}))
         #expect(abs(Double(peak)/16000-0.1)<0.002)
     }

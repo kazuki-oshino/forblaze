@@ -67,11 +67,13 @@ actor AudioConversion {
         if converter == nil {converter=AVAudioConverter(from:format,to:output);inputRate=samples.sampleRate;inputChannels=samples.channels.count}
         guard inputRate==samples.sampleRate,inputChannels==samples.channels.count,let converter,
               let converted=AVAudioPCMBuffer(pcmFormat:output,frameCapacity:UInt32(Double(first.count)*output.sampleRate/samples.sampleRate)+1024) else {throw SessionFailure.audioDevice}
-        let delivery=AudioGate(), input=AnalyzerInput(buffer:buffer)
+        let delivery=AudioGate()
         var error:NSError?
+        // 変換前のFloat32音声はAnalyzerInputに包まない（macOS 27ではInt16・モノラルが必要）。
+        // 同期コールバックには、このactorが所有し変換中は変更しないPCMバッファを渡す。
         let status=converter.convert(to:converted,error:&error) {_,state in
             guard delivery.takeOnce() else {state.pointee = .noDataNow;return nil}
-            state.pointee = .haveData;return input.buffer
+            state.pointee = .haveData;return buffer
         }
         guard status != .error,error == nil else {throw SessionFailure.audioDevice}
         guard converted.frameLength>0 else {return nil}
