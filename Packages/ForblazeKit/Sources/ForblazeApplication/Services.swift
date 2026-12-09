@@ -18,6 +18,8 @@ public struct RecognitionResult: Sendable {
     var finalizationLimit:Duration {get}
     var onLevel: ((Float) -> Void)? { get set }
     var onProgress: ((Double) -> Void)? { get set }
+    /// パネルにだけ表示する仮の認識結果。
+    var onPanelPreview: ((SessionID, String) -> Void)? { get set }
     func start(session: SessionID) async throws -> AsyncThrowingStream<RecognitionResult, Error>
     func start(session:SessionID,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error>
     /// 音声受付を同期的に閉じる。重いエンジン停止はstopAudioで行う。
@@ -45,6 +47,7 @@ public extension SpeechService {
     var finalizationLimit:Duration {.seconds(5)}
     var onLevel: ((Float) -> Void)? { get { nil } set {} }
     var onProgress: ((Double) -> Void)? { get { nil } set {} }
+    var onPanelPreview: ((SessionID, String) -> Void)? { get { nil } set {} }
 }
 
 public extension SessionClock {var elapsed:Duration {.zero}}

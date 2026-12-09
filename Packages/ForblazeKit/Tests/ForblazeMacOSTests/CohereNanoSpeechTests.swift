@@ -17,6 +17,10 @@ import Testing
         samples?.yield(.init(sampleRate:48_000,channels:[wave,wave]))
     }
 
+    func feed(_ frames:[Float]) {
+        samples?.yield(.init(sampleRate:16_000,channels:[frames]))
+    }
+
     func stop() {isRunning=false;samples=nil}
 }
 
@@ -28,7 +32,61 @@ private actor TranscriptionProbe {
     }
 }
 
+private actor PreviewProbe {
+    private let release=AsyncStream<Void>.makeStream()
+    private(set) var audio:[[Float]]=[]
+
+    func recognize(_ samples:[Float]) async -> String {
+        audio.append(samples)
+        switch audio.count {
+        case 1:return "仮表示です。"
+        case 2:
+            var iterator=release.stream.makeAsyncIterator()
+            _=await iterator.next()
+            return "停止後に届いた仮表示です。"
+        default:return "全録音から確定しました。"
+        }
+    }
+}
+
 @MainActor struct CohereNanoSpeechTests {
+    @Test func previewsDuringCaptureThenFinalizesAllAudioAndIgnoresStalePreview() async throws {
+        let microphone=TestMicrophone(),probe=PreviewProbe()
+        let backend=CohereNanoSpeechBackend(clock:MonotonicSessionClock(),capture:microphone,transcribe:{await probe.recognize($0)})
+        let session=SessionID()
+        var previews:[String]=[]
+        backend.onPanelPreview={id,text in
+            #expect(id==session && microphone.isRunning)
+            previews.append(text)
+        }
+        let stream=try await backend.prepare(session:session,farField:true,vocabulary:.init())
+        try backend.startCapture(bufferSize:.standard)
+        let head=[Float](repeating:0.1,count:20_800)
+        microphone.feed(head)
+        let firstDeadline=ContinuousClock.now.advanced(by:.seconds(2))
+        while previews.isEmpty,ContinuousClock.now<firstDeadline {try await Task.sleep(for:.milliseconds(5))}
+        #expect(previews==["仮表示です。"])
+
+        let middle=[Float](repeating:0.2,count:14_400)
+        microphone.feed(middle)
+        let secondDeadline=ContinuousClock.now.advanced(by:.seconds(2))
+        while await probe.audio.count<2,ContinuousClock.now<secondDeadline {try await Task.sleep(for:.milliseconds(5))}
+        #expect(await probe.audio == [head,head+middle])
+
+        let tail=[Float](repeating:0.3,count:3_200)
+        microphone.feed(tail)
+        await backend.stopCapture()
+        try await backend.finalize()
+        var iterator=stream.makeAsyncIterator()
+        let result=try #require(try await iterator.next())
+        #expect(result.isFinal && result.text=="全録音から確定しました。")
+        #expect(result.range==AudioRange(0,2.4))
+        #expect(try await iterator.next()==nil)
+        #expect(previews==["仮表示です。"])
+        #expect(await probe.audio == [head,head+middle,head+middle+tail])
+        await backend.cancel()
+    }
+
     @Test func publishesOneFinalResultOnlyAfterStop() async throws {
         let microphone=TestMicrophone(),probe=TranscriptionProbe()
         let backend=CohereNanoSpeechBackend(clock:MonotonicSessionClock(),capture:microphone,transcribe:{await probe.recognize($0)})

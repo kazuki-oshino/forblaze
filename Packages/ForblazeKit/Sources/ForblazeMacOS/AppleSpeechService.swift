@@ -6,6 +6,7 @@ import ForblazeApplication
     var onObservation:((SpeechObservation)->Void)? {get set}
     var onLevel: ((Float) -> Void)? {get set}
     var onProgress: ((Double) -> Void)? {get set}
+    var onPanelPreview: ((SessionID, String) -> Void)? {get set}
     func prepare(session:SessionID,farField:Bool,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error>
     func startCapture(bufferSize:SpeechBufferSize) throws
     func maintainPreparation(enabled:Bool,farField:Bool)
@@ -27,6 +28,7 @@ public typealias AppleSpeechService = DictationSpeechService
     private var preparationAvailable=false
     public var onLevel: ((Float) -> Void)?
     public var onProgress: ((Double) -> Void)?
+    public var onPanelPreview: ((SessionID, String) -> Void)?
     private let apple: any SpeechBackend
     private let nano: (any SpeechBackend)?
     private var activeBackend: (any SpeechBackend)?
@@ -54,6 +56,10 @@ public typealias AppleSpeechService = DictationSpeechService
         }
         backend.onLevel={ [weak self] in self?.onLevel?($0) }
         backend.onProgress={ [weak self] in self?.onProgress?($0) }
+        backend.onPanelPreview={ [weak self] id,text in
+            guard let self,self.session==id else {return}
+            self.onPanelPreview?(id,text)
+        }
     }
     public func selectEngine(_ engine:SpeechEngine) {
         guard session==nil,engine != self.engine,engine == .apple || nano != nil else {return}
@@ -106,4 +112,5 @@ extension SpeechBackend {
     var onObservation:((SpeechObservation)->Void)? {get {nil} set {}}
     var onLevel: ((Float) -> Void)? {get {nil} set {}}
     var onProgress: ((Double) -> Void)? {get {nil} set {}}
+    var onPanelPreview: ((SessionID, String) -> Void)? {get {nil} set {}}
 }

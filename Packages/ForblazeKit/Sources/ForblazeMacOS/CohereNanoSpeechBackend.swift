@@ -5,9 +5,13 @@ import ForblazeCore
 @MainActor final class CohereNanoSpeechBackend: SpeechBackend {
     static let sampleRate=16_000
     private static let maximumSamples=sampleRate*60*10
+    private static let firstPreviewSamples=sampleRate*12/10
+    private static let previewIntervalSamples=sampleRate*8/10
+    private static let previewWindowSamples=sampleRate*12
 
     var onLevel:((Float)->Void)?
     var onProgress:((Double)->Void)?
+    var onPanelPreview:((SessionID,String)->Void)?
     var finalizationLimit:Duration {.seconds(60)}
     var resourceSnapshot:SpeechResourceSnapshot? {
         .init(rawAudioPeak:rawPeak.value,analyzerInputPeak:0,recognitionPeak:0,
@@ -22,6 +26,8 @@ import ForblazeCore
     private var samples:AsyncThrowingStream<AudioSamples,Error>.Continuation?
     private var output:AsyncThrowingStream<RecognitionResult,Error>.Continuation?
     private var collection:Task<[Float],Error>?
+    private var previewTask:Task<Void,Never>?
+    private var nextPreviewSample=firstPreviewSamples
     private var active:SessionID?
 
     init(clock:any SessionClock,capture:any MicrophoneCapturing=MicrophoneCapture(),
@@ -37,6 +43,7 @@ import ForblazeCore
         let result=AsyncThrowingStream<RecognitionResult,Error>.makeStream(bufferingPolicy:.bufferingNewest(1))
         rawPeak.reset()
         active=session;samples=input.continuation;output=result.continuation
+        nextPreviewSample=Self.firstPreviewSamples
         collection=Task { [weak self] in
             var pcm:[Float]=[]
             do {
@@ -48,6 +55,7 @@ import ForblazeCore
                     let converted=try await worker.convertMonoFloatSamples(frame)
                     guard pcm.count+converted.count<=Self.maximumSamples else {throw SessionFailure.recordingLimit}
                     pcm.append(contentsOf:converted)
+                    self?.schedulePreview(pcm,session:session)
                 }
                 try Task.checkCancellation()
                 pcm.append(contentsOf:try await worker.finishMonoFloatSamples())
@@ -60,12 +68,28 @@ import ForblazeCore
         return result.stream
     }
 
+    private func schedulePreview(_ pcm:[Float],session:SessionID) {
+        guard onPanelPreview != nil,active==session,accepting.isOpen,
+              previewTask==nil,pcm.count>=nextPreviewSample else {return}
+        nextPreviewSample=pcm.count+Self.previewIntervalSamples
+        let audio=Array(pcm.suffix(Self.previewWindowSamples))
+        previewTask=Task { [weak self,transcribe] in
+            defer {self?.previewTask=nil}
+            guard !Task.isCancelled,let text=try? await transcribe(audio),!text.isEmpty,
+                  !Task.isCancelled,let self,self.active==session,self.accepting.isOpen else {return}
+            self.onPanelPreview?(session,text)
+        }
+    }
+
     func startCapture(bufferSize:SpeechBufferSize) throws {
         guard let samples else {throw SessionFailure.audioDevice}
         try capture.start(bufferSize:bufferSize,gate:accepting,samples:samples,peak:rawPeak)
     }
 
-    func closeInput() {accepting.set(false)}
+    func closeInput() {
+        accepting.set(false)
+        previewTask?.cancel()
+    }
 
     func stopCapture() async {
         closeInput()
@@ -77,6 +101,8 @@ import ForblazeCore
         guard let session=active,let output,let collection else {return}
         defer {output.finish()}
         let pcm=try await collection.value
+        // 同じモデル上で仮表示と確定の推論を重ねない。
+        await previewTask?.value
         try Task.checkCancellation()
         guard active==session,pcm.count>=160 else {return}
         let text=try await transcribe(pcm)
@@ -92,6 +118,7 @@ import ForblazeCore
         collection?.cancel()
         samples?.finish();output?.finish()
         _=await collection?.result
+        await previewTask?.value
         collection=nil;samples=nil;output=nil
     }
 }

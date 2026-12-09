@@ -51,14 +51,20 @@ import ForblazeCore
         }
     }
 
-    @Test func recordingPanelDoesNotRetainTranscriptAndKeepsStatusCompact() {
+    @Test func recordingPanelShowsPreviewOnlyDuringActiveRecording() {
         let model=DictationViewModel(toggle:{});var state=SessionState();let id=SessionID()
         _=state.handle(.toggle(id));_=state.handle(.prepared(id,.init(1)))
-        model.update(state:state,preview:"パネルに表示しない認識本文")
-        #expect(model.preview.isEmpty)
+        model.update(state:state,preview:"")
         #expect(model.panelHeight==84 && model.panelTitle=="録音中")
         #expect(model.hasRecordingAppearance)
+        model.update(state:state,preview:"日本語と SwiftUI の仮表示")
+        #expect(model.preview=="日本語と SwiftUI の仮表示")
+        #expect(model.panelHeight>84)
+        var finishing=state;_=finishing.handle(.toggle(SessionID()))
+        model.update(state:finishing,preview:"停止前の仮表示")
+        #expect(model.preview.isEmpty && model.panelHeight==84)
         _=state.handle(.injectionFailed(id));model.update(state:state,preview:"未表示の更新")
+        #expect(model.preview.isEmpty)
         #expect(!model.hasRecordingAppearance && model.panelHeight>=160)
         _=state.handle(.targetChanged(.init(2)));_=state.handle(.cleaned(id));model.update(state:state,preview:"")
         #expect(!model.hasRecordingAppearance && model.panelHeight>=120)

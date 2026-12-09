@@ -2,6 +2,7 @@ import ForblazeCore
 @MainActor public final class SessionCoordinator {
     public private(set) var state = SessionState()
     public private(set) var preview = ""
+    public private(set) var panelPreview = ""
     public private(set) var recognitionMetadata:[RecognitionMetadata]=[]
     public var onChange: ((SessionState) -> Void)?
     public var onRecognition: ((RecognitionResult) -> Void)?
@@ -32,6 +33,14 @@ import ForblazeCore
             guard let self,self.state.permission == .open else {return}
             self.preview=text;self.onChange?(self.state)
         }
+        speech.onPanelPreview={ [weak self] id,text in
+            guard let self,self.state.session==id,self.state.phase == .listening,
+                  self.state.permission == .open else {return}
+            let preview=String(text.suffix(RetentionLimits.previewCharacters))
+            guard self.panelPreview != preview else {return}
+            self.panelPreview=preview
+            self.onChange?(self.state)
+        }
     }
     public func toggle() {
         guard state.phase != .idle || canStart() else { onChange?(state); return }
@@ -40,6 +49,7 @@ import ForblazeCore
     public func send(_ event: SessionEvent) {
         let previous=state
         let effects = state.handle(event)
+        if state.phase != .listening || state.permission != .open {panelPreview=""}
         input?.update(state)
         if previous != state {
             if state.phase == .idle || state.phase == .listening || state.phase == .finishing {recordResources()}

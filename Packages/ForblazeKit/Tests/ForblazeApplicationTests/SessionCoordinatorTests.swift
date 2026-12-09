@@ -6,6 +6,7 @@ import ForblazeTestSupport
 @MainActor final class FakeSpeech: SpeechService {
     var calls:[String]=[]
     var resourceSnapshot:SpeechResourceSnapshot?
+    var onPanelPreview:((SessionID,String)->Void)?
     var startGate: ControlledGate<Bool>?
     var finishGate: ControlledGate<Bool>?
     var cleanupFails=false
@@ -46,6 +47,29 @@ import ForblazeTestSupport
 
 }
 @MainActor struct SessionCoordinatorTests {
+    @Test func panelPreviewDoesNotBecomeRecognitionAndClearsOnStop() async {
+        let speech=FakeSpeech(),session=SessionCoordinator(speech:speech,clock:FakeClock())
+        var results:[RecognitionResult]=[]
+        session.onRecognition={results.append($0)}
+        session.toggle();await session.awaitPreparation()
+        guard let id=session.state.session else {Issue.record("録音が始まらなかった");return}
+
+        speech.onPanelPreview?(SessionID(),"以前の仮表示")
+        #expect(session.panelPreview.isEmpty)
+        speech.onPanelPreview?(id,"仮表示です。")
+        #expect(session.panelPreview=="仮表示です。")
+        #expect(results.isEmpty && session.preview.isEmpty)
+
+        session.toggle()
+        speech.onPanelPreview?(id,"停止後に届いた仮表示")
+        #expect(session.panelPreview.isEmpty)
+        speech.stream.continuation.yield(.init(session:id,segment:SegmentID(),range:.init(0,2),text:"確定文です。",isFinal:true))
+        speech.stream.continuation.finish()
+        await session.awaitFinalization();await session.awaitCleanup()
+        #expect(results.map(\.text)==["確定文です。"])
+        #expect(session.panelPreview.isEmpty && session.state.phase == .idle)
+    }
+
     @Test func stopNotificationFollowsSynchronousAudioGateAndOnlyOnce() async {
         let speech=FakeSpeech(),session=SessionCoordinator(speech:speech,clock:FakeClock())
         var stopped:[SessionID]=[]
