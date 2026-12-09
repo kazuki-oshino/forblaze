@@ -2,7 +2,7 @@
 
 macOS向けの日本語音声入力アプリ。
 ローカルで動作し完全無料。
-キーを押して話すと、入力中のアプリに文字が入る。音声認識にはAppleのSpeechAnalyzerを使う。
+キーを押して話すと、入力中のアプリに文字が入る。音声認識モデルはAppleとCohereから選べる。
 個人辞書や、声に合わせて画面の縁が燃える「フォルブレイズモード」もある。
 
 ## 動作環境
@@ -33,7 +33,7 @@ just run
 
 ## 使い方
 
-1. メニューバーのforblazeから設定を開き、「アクセス権」で入力監視・アクセシビリティ・マイク・音声認識を許可する。日本語モデルが未導入ならダウンロードを待つ。
+1. メニューバーのforblazeから設定を開き、「アクセス権」で使用するモデルに必要な権限を許可する。
 2. 入力したい欄をクリックし、F8を押して話す。もう一度F8を押すと終了する。
 3. キーは設定の「一般」で変更できる。よく使う単語の表記は「個人辞書」に登録する。
 
@@ -41,12 +41,17 @@ just run
 
 ### 認識モデルを選ぶ
 
-「設定」→「音声入力」→「使用するモデル」で Apple と Cohere Transcribe 2 Nano を切り替えられる。
-Apple は録音中から文字を入力する。Nano は同じキーで録音を止めてから、日本語を認識して入力する。
+「設定」→「音声入力」→「使用するモデル」で切り替えられる。
 
-Nano の初回利用時は「ダウンロード」で約530 MBのモデルを取得する。「準備完了」になれば音声認識はこのMacで完結し、個人辞書の置換も使える。
-Nano の録音は10分を超えると中断する。
-モデルは [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) の [Core ML 版](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) を使用する。
+| モデル | 録音中 | 停止後 | アプリ内の初回ダウンロード |
+| --- | --- | --- | --- |
+| Apple | Appleで入力欄に仮表示 | Appleで確定 | macOSが日本語モデルを必要に応じて取得 |
+| [Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) | Nanoで入力欄に仮表示 | Nanoが録音全体を認識して差し替え | 約530 MB |
+| [Cohere Transcribe 2（通常版）](https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml) | Appleで入力欄に仮表示 | 通常版が録音全体を認識して差し替え | 約4.26 GB |
+
+Cohereを初めて使うときは、使いたいモデルを選び「ダウンロード」を押す。「準備完了」になれば、音声認識はこのMacで完結する。
+Appleと通常版では、macOSの音声認識の許可が必要。日本語モデルが未導入の場合は録音開始時にmacOSが取得する。
+Cohereを選んだときは録音が10分の上限に達すると中断する。個人辞書の置換はどのモデルでも使える。
 
 ## 句読点補正
 
