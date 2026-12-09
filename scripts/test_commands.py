@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 import sys
@@ -19,4 +20,9 @@ class Commands(unittest.TestCase):
         self.assertIn("ForblazeCoreTests\\.TriggerBindingTests",v.test_command("core","TriggerBindingTests"))
     def test_invalid_suite(self):
         with self.assertRaises(v.VerificationError): v.test_command('invalid','x')
+
+    def test_minimum_supported_macos_is_26(self):
+        with (v.ROOT / 'Forblaze/Info.plist').open('rb') as info:
+            self.assertEqual(plistlib.load(info)['LSMinimumSystemVersion'], '26.0')
+
 if __name__=='__main__': unittest.main()

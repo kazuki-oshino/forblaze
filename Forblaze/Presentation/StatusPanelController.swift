@@ -32,23 +32,31 @@ enum StatusPanelPlacement {
 /// 入力先のkey windowを保ったまま、パネル全体をドラッグできる。
 @MainActor class RecordingPanel:NSPanel {
     var onDragEnded:(()->Void)?
+    var acceptsContentClick:((NSPoint)->Bool)?
     private var dragOffset:NSPoint?
     var isDragging:Bool {dragOffset != nil}
     override var canBecomeKey:Bool {false}
     override var canBecomeMain:Bool {false}
     override func sendEvent(_ event:NSEvent) {
         switch event.type {
-        case .leftMouseDown:dragOffset=event.locationInWindow
+        case .leftMouseDown:
+            if acceptsContentClick?(event.locationInWindow)==true {super.sendEvent(event)}
+            else {dragOffset=event.locationInWindow}
         case .leftMouseDragged:
-            guard let dragOffset else {return}
+            guard let dragOffset else {super.sendEvent(event);return}
             let point=convertPoint(toScreen:event.locationInWindow)
             setFrameOrigin(NSPoint(x:point.x-dragOffset.x,y:point.y-dragOffset.y))
         case .leftMouseUp:
+            guard dragOffset != nil else {super.sendEvent(event);return}
             dragOffset=nil;onDragEnded?()
         default:super.sendEvent(event)
         }
     }
     func cancelDrag() {dragOffset=nil}
+}
+
+private final class StatusPanelHostingView:NSHostingView<StatusPanelView> {
+    override func acceptsFirstMouse(for event:NSEvent?) -> Bool {true}
 }
 
 @MainActor final class StatusPanelController:NSObject,NSWindowDelegate {
@@ -75,7 +83,10 @@ enum StatusPanelPlacement {
         panel.isFloatingPanel=true;panel.level = .floating;panel.hidesOnDeactivate=false
         panel.becomesKeyOnlyIfNeeded=true;panel.isMovable=true
         panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        panel.contentView=NSHostingView(rootView:StatusPanelView(model:model))
+        panel.contentView=StatusPanelHostingView(rootView:StatusPanelView(model:model))
+        panel.acceptsContentClick={ [weak model] point in
+            model?.showsRecoveryCopy==true && point.y<StatusPanelView.copyActionAreaHeight
+        }
         panel.delegate=self
         panel.onDragEnded={ [weak self] in self?.layout() }
         NotificationCenter.default.addObserver(self,selector:#selector(screensChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)

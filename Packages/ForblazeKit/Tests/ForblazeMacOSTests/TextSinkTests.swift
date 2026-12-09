@@ -1,4 +1,6 @@
 import Testing
+import Foundation
+import Synchronization
 import ForblazeCore
 import ForblazeApplication
 @testable import ForblazeMacOS
@@ -33,7 +35,56 @@ import ForblazeApplication
     var elapsed=Duration.zero
     func sleep(for duration:Duration) async throws {elapsed += duration}
 }
+private final class InterruptedEditAccess:FocusAccessibilityAccess {
+    struct State {
+        var text=AccessibleTextState(value:"左旧右",selection:.init(location:2,length:0),selectedText:"")
+        var missFocus=false
+        var previousReadback:AccessibleTextState?
+    }
+    let state=Mutex(State())
+    func application(process:Int32)->Int {process == 1 ? 1:0}
+    func focusedElement(in app:Int)->Int? {
+        state.withLock {
+            if $0.missFocus {$0.missFocus=false;return nil}
+            return 1
+        }
+    }
+    func capability(of element:Int)->TargetCapability {.editable}
+    func elementsEqual(_ lhs:Int,_ rhs:Int)->Bool {lhs==rhs}
+    func manualAccessibility(in app:Int)->ManualAccessibilityState {.unsupported}
+    func enableManualAccessibility(in app:Int)->Bool {false}
+    func textState(of element:Int)->AccessibleTextState? {
+        state.withLock {
+            defer {$0.previousReadback=nil}
+            return $0.previousReadback ?? $0.text
+        }
+    }
+}
 @MainActor struct TextSinkTests {
+    @Test(arguments:[true,false])
+    func resumesAMultiStrokeRewriteOnlyWhenTextAndCaretMatch(sameCaret:Bool) async throws {
+        let access=InterruptedEditAccess(),poster=PosterFake()
+        let focus=AXFocusService(probe:NativeFocusProbe(access:access),process:{1},clock:MonotonicSessionClock())
+        let initial=await focus.prepare()
+        let context=InjectionContext(session:SessionID(),epoch:initial.epoch,target:try #require(initial.target.id))
+        var invalidation:TargetIssue?
+        focus.onChange={invalidation=$0.inputIssue}
+        focus.start()
+        poster.afterPost={
+            guard poster.calls==[.backspace] else {return}
+            access.state.withLock {
+                $0.previousReadback=$0.text
+                $0.text = .init(value:"左右",selection:.init(location:sameCaret ? 1:0,length:0),selectedText:"")
+                $0.missFocus=true
+            }
+        }
+        let result=await CGEventTextSink(focus:focus,poster:poster).send(.init(deleteCount:1,insertion:"新"),context:context,permit:{true})
+        #expect(result.completed==sameCaret && result.deleted==1)
+        #expect(poster.calls == (sameCaret ? [.backspace,.unicode("新")]:[.backspace]))
+        #expect(invalidation == (sameCaret ? nil:.unavailable))
+        await focus.stop()
+    }
+
     @Test func smallerRangeRequiresSuccessfulTimingEvidenceInTheSameSession() async throws {
         let focus=SinkFocus(),poster=PosterFake(),clock=SinkClock()
         let sink=CGEventTextSink(focus:focus,poster:poster,clock:clock)

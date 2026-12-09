@@ -25,11 +25,13 @@ import ForblazeApplication
         input?.copyToClipboardEnabled={ [weak settings] in settings?.current?.copyToClipboard ?? false }
         input?.balancedInputEnabled={ [weak settings] in settings?.current?.balancedInput ?? false }
         let session=self.session
-        model=DictationViewModel(toggle:{ [weak session] in session?.toggle() })
+        model=DictationViewModel(toggle:{ [weak session] in session?.toggle() },
+                                copyRecovery:{ [weak input] in input?.copyRecoveryText() ?? false })
         session.onChange={ [weak self] state in
             guard let self else {return}
             if state.phase == .idle {self.restoreOutputVolume()}
-            self.model.update(state:state,preview:self.session.preview);self.onChange?()
+            self.model.update(state:state,preview:self.session.preview,canCopyRecovery:input?.hasRecoveryText ?? false)
+            self.onChange?()
         }
         session.onStarted={ [weak self] id in
             guard let self,self.session.state.session==id,self.session.state.phase == .listening,

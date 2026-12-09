@@ -50,6 +50,7 @@ enum UnicodeChunks {
         var deleted=0,inserted=""
         var timing=TextIssueTiming()
         var localizedDiagnostic:LocalizedEditDiagnostic?
+        let axFocus=focus as? AXFocusService
         func acknowledgment(_ completed:Bool)->TextAcknowledgment {.init(deleted:deleted,inserted:inserted,completed:completed,timing:timing,localizedDiagnostic:localizedDiagnostic)}
         func ready() async -> Bool {
             guard permit(),!Task.isCancelled else {return false}
@@ -59,6 +60,7 @@ enum UnicodeChunks {
             return permit() && !Task.isCancelled && target.epoch==context.epoch && target.target.id==context.target && target.target.permitsInput
         }
         func post(_ stroke:TextStroke)->Bool {
+            guard permit(),!Task.isCancelled,axFocus?.isCurrent(context) != false else {return false}
             let start=clock.elapsed,result=poster.post(stroke)
             timing.eventPost += clock.elapsed-start;return result
         }
@@ -91,6 +93,13 @@ enum UnicodeChunks {
             }
         }
         let ordinaryStart=clock.elapsed
+        let recoveringFocus=edit.deleteCount+chunks.count>1 ? axFocus:nil
+        let original=await recoveringFocus?.captureTextState(context:context)
+        recoveringFocus?.ordinaryEditProgress={
+            guard deleted>0 || !inserted.isEmpty else {return nil}
+            return OrdinaryEditProgress(original:original,deleted:deleted,inserted:inserted)
+        }
+        defer {recoveringFocus?.ordinaryEditProgress=nil}
         for _ in 0..<edit.deleteCount {
             guard await ready(),post(.backspace) else {return acknowledgment(false)}
             deleted += 1;await yield()

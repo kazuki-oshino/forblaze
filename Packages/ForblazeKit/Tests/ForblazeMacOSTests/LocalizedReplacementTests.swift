@@ -28,11 +28,19 @@ private final class RangeAccess:FocusAccessibilityAccess {
         var readbackLag=ReadbackLag.snapshot
         var pendingReadback:AccessibleTextState?
         var pendingReadbackCount=0
+        var interruptSelectionWithMissingText:Bool?
+        var missedFocus=false
+        var missedText=false
     }
     let state:Mutex<State>
     init(text:String,caret:Int) {state=Mutex(.init(text:.init(value:text,selection:NSRange(location:caret,length:0),selectedText:"")))}
     func application(process:Int32)->Int {0}
-    func focusedElement(in app:Int)->Int? {state.withLock {$0.focused}}
+    func focusedElement(in app:Int)->Int? {
+        state.withLock {
+            if $0.missedFocus {$0.missedFocus=false;return nil}
+            return $0.focused
+        }
+    }
     func capability(of element:Int)->TargetCapability {state.withLock {$0.capabilityReads += 1;return $0.capability}}
     func elementsEqual(_ lhs:Int,_ rhs:Int)->Bool {lhs==rhs}
     func manualAccessibility(in app:Int)->ManualAccessibilityState {.unsupported}
@@ -40,6 +48,7 @@ private final class RangeAccess:FocusAccessibilityAccess {
     func canSelectText(in element:Int)->Bool {state.withLock {$0.settable}}
     func textState(of element:Int)->AccessibleTextState? {
         state.withLock {value in
+            if value.missedText {value.missedText=false;return nil}
             guard value.readable else {return nil}
             if value.pendingReadbackCount>0 {
                 value.pendingReadbackCount -= 1
@@ -63,6 +72,10 @@ private final class RangeAccess:FocusAccessibilityAccess {
             }
             if value.revokeAfterSelection {value.authorized=false}
             if value.changeFocusAfterSelection {value.focused=2}
+            if value.selections.count==1,let missingText=value.interruptSelectionWithMissingText {
+                value.missedFocus = !missingText
+                value.missedText = missingText
+            }
             return true
         }
     }
@@ -90,6 +103,19 @@ private final class LastMomentFocusProbe:FocusProbe {
 }
 
 struct LocalizedReplacementTests {
+    @MainActor @Test(arguments:[true,false])
+    func temporaryAXFailureAfterSelectingStillPublishesTheReplacementOnce(missingText:Bool) async throws {
+        let (access,change)=fixture()
+        access.state.withLock {$0.interruptSelectionWithMissingText=missingText}
+        let focus=AXFocusService(probe:NativeFocusProbe(access:access),process:{1},clock:MonotonicSessionClock())
+        let initial=await focus.prepare()
+        let context=InjectionContext(session:SessionID(),epoch:initial.epoch,target:try #require(initial.target.id))
+        let result=await focus.replaceReporting(change,context:context,permit:{true},emit:{access.post(change.replacement)})
+        #expect(result.outcome == .applied)
+        #expect(access.state.withLock {$0.posts==1 && $0.selections.count==2})
+        await focus.stop()
+    }
+
     @Test func reportsTheStageAndWaitCountWithoutTreatingSelectionAsPublication() async throws {
         for restoring in [false,true] {
             let (access,change)=fixture()

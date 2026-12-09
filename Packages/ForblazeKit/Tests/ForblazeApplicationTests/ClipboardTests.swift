@@ -20,6 +20,25 @@ import ForblazeTestSupport
 }
 
 @MainActor struct ClipboardTests {
+    @Test func focusFailureOffersTheLatestInterruptedSegmentsWithoutAutomaticCopy() async throws {
+        let clipboard=ClipboardFake(),sink=ClipboardInFlightSink(),focus=LiveFocus()
+        let input=LiveInputSession(focus:focus,dictionary:LiveDictionary(),sink:sink,clock:QueueClock(),clipboard:clipboard)
+        let session=SessionCoordinator(speech:FakeSpeech(),clock:FakeClock(),input:input)
+        session.toggle();await session.awaitPreparation()
+        let id=try #require(session.state.session),segment=SegmentID()
+        input.receive(.init(session:id,segment:segment,range:.init(0,1),text:"書き換え途中",isFinal:false))
+        _=await sink.started.next()
+        input.receive(.init(session:id,segment:segment,range:.init(0,2),text:"誤字を直した文。",isFinal:true))
+        input.receive(.init(session:id,segment:SegmentID(),range:.init(2,3),text:"次の文。",isFinal:true))
+        focus.onChange?(.init(target:.init(id:nil,capability:.unavailable),epoch:.init(8)))
+        #expect(!input.copyRecoveryText() && clipboard.writes.isEmpty)
+        await sink.release.send(true);await session.awaitCleanup()
+        #expect(input.hasRecoveryText && clipboard.writes.isEmpty)
+        #expect(input.copyRecoveryText())
+        #expect(clipboard.writes == ["正字を直した文。次の文。"])
+        #expect(!input.copyRecoveryText() && !input.hasRecoveryText)
+    }
+
     @Test(arguments:[false,true])
     func copiesRevisedDictionaryTextAndEverySegmentOnlyAfterStopping(enabled:Bool) async throws {
         let clipboard=ClipboardFake(),speech=FakeSpeech()

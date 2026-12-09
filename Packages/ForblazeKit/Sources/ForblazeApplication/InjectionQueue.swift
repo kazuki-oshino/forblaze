@@ -73,6 +73,17 @@ public struct TextIssueTiming:Sendable {
     private var waitingUntil:Duration?
     private var inFlight:Pending?
     private var lastIssueAt:Duration?
+    var interruptedText:String {
+        let outstanding=[inFlight].compactMap {$0}+pending
+        if case .editable(let value)=outstanding.last?.content {return value.text}
+        var segments:[SegmentText]=[]
+        for item in outstanding {
+            guard case .segment(let segment)=item.content else {continue}
+            if segments.last?.id==segment.id {segments[segments.count-1]=segment}
+            else {segments.append(segment)}
+        }
+        return segments.map(\.text).joined()
+    }
     public func enqueue(_ result:SegmentText,receivedAt:Duration?=nil,handoff:Duration?=nil) {
         enqueue(.segment(result),receivedAt:receivedAt,handoff:handoff)
     }

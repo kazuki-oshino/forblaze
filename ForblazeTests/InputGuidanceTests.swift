@@ -20,6 +20,10 @@ private actor GuidanceDictionary:DictionaryStore {
         return .init(deleted:0,inserted:"",completed:false)
     }
 }
+@MainActor private final class GuidanceClipboard:ClipboardWriter {
+    var copied:[String]=[]
+    func write(_ text:String) {copied.append(text)}
+}
 @MainActor private final class GuidanceSpeech:SpeechService {
     var starts=0
     var onStart:(()->Void)?
@@ -39,6 +43,24 @@ private actor GuidanceDictionary:DictionaryStore {
 }
 
 @MainActor struct InputGuidanceTests {
+    @Test func copyingAfterTheWarningUsesTheInterruptedRecognitionAndClearsOnRestart() async throws {
+        let focus=GuidanceFocus(),speech=GuidanceSpeech(),clipboard=GuidanceClipboard()
+        focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.editable),epoch:.init(1))
+        let input=LiveInputSession(focus:focus,dictionary:GuidanceDictionary(),sink:GuidanceSink(),clock:ClockFake(),clipboard:clipboard)
+        let app=AppComposition(speech:speech,clock:ClockFake(),trigger:TriggerFake(),store:StoreFake(),input:input)
+        app.session.toggle();await app.session.awaitPreparation()
+        let id=try #require(app.session.state.session)
+        input.receive(.init(session:id,segment:SegmentID(),range:.init(0,1),text:"途切れた認識結果",isFinal:true))
+        focus.onChange?(.init(target:.init(id:nil,capability:.unavailable),epoch:.init(2)))
+        await app.session.awaitCleanup()
+        #expect(app.model.showsRecoveryCopy && !app.model.didCopyRecovery && clipboard.copied.isEmpty)
+        app.model.copyRecovery()
+        #expect(app.model.showsRecoveryCopy && app.model.didCopyRecovery && clipboard.copied == ["途切れた認識結果"])
+        app.session.toggle()
+        #expect(!app.model.showsRecoveryCopy && !app.model.didCopyRecovery)
+        await app.session.awaitPreparation();await app.session.shutdown()
+    }
+
     @Test func compositionConnectsClipboardPreferenceToTheInputSession() {
         let input=LiveInputSession(focus:GuidanceFocus(),dictionary:GuidanceDictionary(),sink:GuidanceSink(),clock:ClockFake())
         let store=StoreFake();store.value = .valid(.init(copyToClipboard:true))

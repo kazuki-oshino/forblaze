@@ -9,13 +9,29 @@ import ForblazeApplication
     var modelProgress:Double?
     var availability=Availability()
     private let toggleCommand: () -> Void
-    init(toggle:@escaping () -> Void) {toggleCommand=toggle}
-    func update(state:SessionState,preview _:String) {self.state=state;if state.phase != .preparing {modelProgress=nil};if state.phase == .idle {level=0}}
+    private let copyRecoveryCommand: () -> Bool
+    private var recoveryAvailable=false
+    private(set) var didCopyRecovery=false
+    init(toggle:@escaping () -> Void,copyRecovery:@escaping () -> Bool={false}) {
+        toggleCommand=toggle;copyRecoveryCommand=copyRecovery
+    }
+    func update(state:SessionState,preview _:String,canCopyRecovery:Bool=false) {
+        self.state=state;recoveryAvailable=canCopyRecovery
+        if state.phase != .preparing {modelProgress=nil}
+        if state.phase == .idle {level=0}
+        else {didCopyRecovery=false}
+    }
     func toggle() {toggleCommand()}
+    var showsRecoveryCopy:Bool {(recoveryAvailable || didCopyRecovery) && targetNotice != nil}
+    func copyRecovery() {
+        guard showsRecoveryCopy,!didCopyRecovery,copyRecoveryCommand() else {return}
+        recoveryAvailable=false;didCopyRecovery=true
+    }
     var hasRecordingAppearance:Bool {state.phase == .listening && state.permission == .open}
     var panelTitle:String {hasRecordingAppearance ? "録音中" : title}
     var recoveryHelp:String? {targetNotice?.help}
     var panelHeight:Double {
+        if showsRecoveryCopy {return 198}
         if suspensionHelp != nil {return 188}
         if recoveryHelp != nil {return 188}
         if errorText != nil {return 132}

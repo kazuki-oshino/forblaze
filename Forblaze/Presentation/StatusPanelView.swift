@@ -2,6 +2,8 @@ import SwiftUI
 
 /// 入力先の文章と重複しない、状態と音量だけのパネル。
 @MainActor struct StatusPanelView:View {
+    // 外側の影とパネル内の余白を含む、下端からコピー操作までの高さ。
+    static let copyActionAreaHeight:CGFloat=62
     let model:DictationViewModel
     var animationEnabled=true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -63,6 +65,19 @@ import SwiftUI
             if let help=model.recoveryHelp {
                 Text(help).font(.system(size:11)).foregroundStyle(.white.opacity(0.72)).fixedSize(horizontal:false,vertical:true)
             }
+            if model.showsRecoveryCopy {
+                Spacer(minLength:0)
+                Button(action:model.copyRecovery) {
+                    Label(model.didCopyRecovery ? "コピーしました" : "認識結果をコピー",
+                          systemImage:model.didCopyRecovery ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(.white.opacity(model.didCopyRecovery ? 0.72:0.94))
+                }
+                .buttonStyle(.bordered)
+                .tint(.white.opacity(0.18))
+                .controlSize(.small)
+                .frame(height:22)
+                .disabled(model.didCopyRecovery)
+            }
         }
         .padding(16)
         .frame(width:292,height:model.panelHeight,alignment:.topLeading)
@@ -80,7 +95,7 @@ import SwiftUI
         }
         .shadow(color:.black.opacity(0.28),radius:10,y:5)
         .padding(16)
-        .accessibilityElement(children:.combine)
+        .accessibilityElement(children:model.showsRecoveryCopy ? .contain : .combine)
     }
     private func waveform(time:Double,active:Bool)->some View {
         Canvas { context,size in

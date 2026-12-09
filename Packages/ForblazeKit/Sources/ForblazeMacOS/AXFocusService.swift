@@ -2,21 +2,28 @@ import AppKit
 import ApplicationServices
 import ForblazeCore
 import ForblazeApplication
+struct FocusReadback:Sendable {
+    let text:AccessibleTextState?
+}
 protocol FocusProbe: Sendable {
     func read(process: Int32) async -> FocusTarget
+    func textState(for target:TargetID) async -> AccessibleTextState?
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget
     func replace(_ change:LocalizedTextReplacement,target:TargetID,
                  authorize:@escaping @Sendable () async -> Bool,
                  emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementOutcome
     func replaceReporting(_ change:LocalizedTextReplacement,target:TargetID,
                           authorize:@escaping @Sendable () async -> Bool,
+                          recover:@escaping @Sendable (_ needsText:Bool) async -> FocusReadback?,
                           emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementReport
 }
 extension FocusProbe {
+    func textState(for target:TargetID) async -> AccessibleTextState? {nil}
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget {await read(process:process)}
     func replace(_ change:LocalizedTextReplacement,target:TargetID,authorize:@escaping @Sendable () async -> Bool,
                  emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementOutcome {.unavailable}
     func replaceReporting(_ change:LocalizedTextReplacement,target:TargetID,authorize:@escaping @Sendable () async -> Bool,
+                          recover:@escaping @Sendable (_ needsText:Bool) async -> FocusReadback?,
                           emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementReport {
         .init(await replace(change,target:target,authorize:authorize,emit:emit))
     }
@@ -111,11 +118,12 @@ private struct NativeFocusAccessibilityAccess: FocusAccessibilityAccess {
         var values:CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element,[kAXValueAttribute,kAXSelectedTextRangeAttribute,kAXSelectedTextAttribute] as CFArray,[],&values) == .success,
               let values=values as? [Any],values.count==3,let text=values[0] as? String,
-              text.utf16.count==count,CFGetTypeID(values[1] as CFTypeRef)==AXValueGetTypeID(),let selectedText=values[2] as? String else {return nil}
+              text.utf16.count==count,CFGetTypeID(values[1] as CFTypeRef)==AXValueGetTypeID() else {return nil}
         let axRange=unsafeDowncast(values[1] as AnyObject,to:AXValue.self)
         var range=CFRange()
         guard AXValueGetType(axRange) == .cfRange,AXValueGetValue(axRange,.cfRange,&range),
-              range.location>=0,range.length>=0,range.location<=count,range.length<=count-range.location else {return nil}
+              range.location>=0,range.length>=0,range.location<=count,range.length<=count-range.location,
+              let selectedText=(values[2] as? String) ?? (range.length==0 ? "":nil) else {return nil}
         return .init(value:text,selection:NSRange(location:range.location,length:range.length),selectedText:selectedText)
     }
     func select(_ range:NSRange,in element:AXUIElement)->Bool {
@@ -147,6 +155,13 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         let app=access.application(process:process)
         let element=access.focusedElement(in:app)
         return target(element:element,capability:element.map {access.capability(of:$0)} ?? .unavailable,process:process)
+    }
+    func textState(for target:TargetID) async -> AccessibleTextState? {
+        guard !Task.isCancelled,process==target.process,identity==target.element,let previous else {return nil}
+        let app=access.application(process:target.process)
+        guard let element=access.focusedElement(in:app),access.elementsEqual(previous,element),
+              access.capability(of:element) == .editable,!Task.isCancelled else {return nil}
+        return access.textState(of:element)
     }
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget {
         let unavailable=FocusTarget(id:nil,capability:.unavailable)
@@ -221,6 +236,7 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         await replaceReporting(change,target:target,authorize:authorize,emit:emit).outcome
     }
     func replaceReporting(_ change:LocalizedTextReplacement,target:TargetID,authorize:@escaping @Sendable () async -> Bool,
+                          recover:@escaping @Sendable (_ needsText:Bool) async -> FocusReadback?={_ in nil},
                           emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementReport {
         guard !editing else {return .init(.stopped(issued:false),diagnostic:.init(stage:.validation,reason:.busy))}
         editing=true;defer {editing=false}
@@ -229,20 +245,30 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             .init(outcome,diagnostic:.init(stage:editProgress.stage,reason:editProgress.reason,waits:editProgress.waits,issued:editProgress.issued,fallbackAllowed:outcome == .unavailable))
         }
         func stopped()->LocalizedReplacementReport {report(.stopped(issued:editProgress.issued))}
-        func currentElement()->Access.Element? {
+        func currentElement() async -> Access.Element? {
             guard process==target.process,identity==target.element,let previous else {editProgress.reason = .targetChanged;return nil}
             let app=access.application(process:target.process)
-            guard let element=access.focusedElement(in:app),access.elementsEqual(previous,element),access.capability(of:element) == .editable else {editProgress.reason = .targetChanged;return nil}
-            return element
+            if let element=access.focusedElement(in:app) {
+                guard access.elementsEqual(previous,element) else {editProgress.reason = .targetChanged;return nil}
+                let capability=access.capability(of:element)
+                if capability == .editable {return element}
+                guard capability == .unavailable else {editProgress.reason = .targetChanged;return nil}
+            }
+            guard await recover(false) != nil,await authorized(),process==target.process,identity==target.element else {
+                editProgress.reason = .targetChanged;return nil
+            }
+            return self.previous
         }
         func authorized() async -> Bool {
             guard !Task.isCancelled else {editProgress.reason = .cancelled;return false}
             guard await authorize(),!Task.isCancelled else {editProgress.reason = .cancelled;return false}
             return true
         }
-        func read(_ element:Access.Element)->AccessibleTextState? {
-            guard let value=access.textState(of:element) else {editProgress.reason = .textUnavailable;return nil}
-            return value
+        func read(_ element:Access.Element,recheck:Bool=true) async -> AccessibleTextState? {
+            if let value=access.textState(of:element) {return value}
+            if recheck,let recovered=await recover(true)?.text,await authorized() {return recovered}
+            editProgress.reason = .textUnavailable
+            return nil
         }
         func wait() async -> Bool {
             editProgress.waits += 1
@@ -250,7 +276,7 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         }
         func confirmSelection(from previous:AccessibleTextState,to expected:AccessibleTextState) async -> Bool {
             for attempt in 0..<6 {
-                guard await authorized(),let element=currentElement(),let actual=read(element) else {return false}
+                guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return false}
                 if actual.matches(expected) {return true}
                 guard actual.value.utf16.elementsEqual(expected.value.utf16) else {editProgress.reason = .textMismatch;return false}
                 guard actual.selection==previous.selection || actual.selection==expected.selection,
@@ -260,18 +286,18 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             }
             return false
         }
-        guard await authorized(),let element=currentElement() else {return stopped()}
+        guard await authorized(),let element=await currentElement() else {return stopped()}
         guard access.canSelectText(in:element) else {editProgress.reason = .unsupported;return report(.unavailable)}
-        guard var state=read(element) else {return report(.unavailable)}
+        guard var state=await read(element,recheck:false) else {return report(.unavailable)}
         var candidate=LocalizedTextPlan(change:change,state:state)
         // 直前の文字発行の反映だけを有限回待つ。
         for _ in 0..<5 where candidate==nil {
             guard state.selection.length==0,state.selectedText.isEmpty else {editProgress.reason = .selectionMismatch;return stopped()}
-            guard await wait(),await authorized(),let element=currentElement(),let fresh=read(element) else {return stopped()}
+            guard await wait(),await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
             state=fresh;candidate=LocalizedTextPlan(change:change,state:state)
         }
         guard let plan=candidate else {editProgress.reason = .textMismatch;return stopped()}
-        guard await authorized(),let element=currentElement(),let actual=read(element) else {return stopped()}
+        guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
         guard actual.matches(plan.original) else {editProgress.reason = .textMismatch;return stopped()}
         // 選択を一度でも変更した後は、Backspace経路へ戻さない。
         editProgress.stage = .selection
@@ -283,10 +309,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard await emit() else {editProgress.reason = .publicationFailed;return stopped()}
         editProgress.issued=true;editProgress.stage = .replacementReadback
         for attempt in 0..<6 {
-            guard await authorized(),let element=currentElement(),let actual=read(element) else {return stopped()}
+            guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
             if actual.matches(plan.replaced) {
                 editProgress.stage = .restoration
-                guard await authorized(),let element=currentElement(),let fresh=read(element) else {return stopped()}
+                guard await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
                 guard fresh.matches(plan.replaced) else {editProgress.reason = .textMismatch;return stopped()}
                 guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
                 guard access.select(plan.restored.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
@@ -302,6 +328,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
     }
 }
 @MainActor public final class AXFocusService: FocusService,LocalizedTextReplacing {
+    private static let recoveryLimit:Duration = .milliseconds(500)
+    private static let recoveryInterval:Duration = .milliseconds(40)
     public var onChange: ((FocusSnapshot)->Void)?
     private var generation=FocusGeneration()
     private let probe: any FocusProbe
@@ -310,6 +338,7 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
     private var polling:Task<Void,Never>?
     private var reading:Task<FocusSnapshot,Never>?
     private var observers:[NSObjectProtocol]=[]
+    var ordinaryEditProgress:(()->OrdinaryEditProgress?)?
     public init(clock:any SessionClock=MonotonicSessionClock(),diagnostics:DiagnosticRecorder?=nil) {
         probe=NativeFocusProbe(access:NativeFocusAccessibilityAccess(),reportRecovery:{await diagnostics?.submit($0)})
         process={NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0};self.clock=clock
@@ -320,6 +349,13 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         return await read(preparing:true)
     }
     public func read() async -> FocusSnapshot {await read(preparing:false)}
+    func captureTextState(context:InjectionContext) async -> AccessibleTextState? {
+        guard isCurrent(context) else {return nil}
+        return await probe.textState(for:context.target)
+    }
+    func isCurrent(_ context:InjectionContext) -> Bool {
+        generation.epoch==context.epoch && generation.target?.id==context.target && process()==context.target.process
+    }
     private func read(preparing:Bool) async -> FocusSnapshot {
         if let reading {
             let snapshot=await reading.value
@@ -327,8 +363,9 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             return snapshot
         }
         let request=generation.begin(),pid=process(),before=generation.epoch
+        let previous=generation.target
         let task=Task { [self] in
-            let target:FocusTarget
+            var target:FocusTarget
             if preparing {
                 target=await probe.prepare(process:pid,isCurrent:{ [weak self] in
                     await MainActor.run {
@@ -336,13 +373,23 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
                         return self.generation.request==request && self.process()==pid
                     }
                 })
-            } else {target=await probe.read(process:pid)}
-            guard !Task.isCancelled,pid==process(),generation.accept(target,request:request) else {
+            } else {
+                target=await probe.read(process:pid)
+                if polling != nil,previous?.permitsInput==true,let expected=previous?.id,expected.process==pid,
+                   needsRecovery(target,expected:expected),requestIsCurrent(request,pid:pid) {
+                    target=await recoverTarget(expected:expected,request:request)
+                }
+            }
+            if !Task.isCancelled,generation.request==request,pid != process() {
+                invalidate()
+            }
+            guard !Task.isCancelled,generation.accept(target,request:request) else {
                 let changed=generation.request != request || pid != process()
                 return FocusSnapshot(target:.init(id:nil,capability:.unavailable),epoch:generation.epoch,
                                      invalidation:changed ? .changed:nil)
             }
-            let snapshot=FocusSnapshot(target:target,epoch:generation.epoch)
+            let knownChange=target.capability == .unavailable && target.id != nil && previous?.permitsInput==true && target.id != previous?.id
+            let snapshot=FocusSnapshot(target:target,epoch:generation.epoch,invalidation:knownChange ? .changed:nil)
             if before != snapshot.epoch {onChange?(snapshot)}
             return snapshot
         }
@@ -352,9 +399,57 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard snapshot.epoch==generation.epoch else {return .init(target:.init(id:nil,capability:.unavailable),epoch:generation.epoch)}
         return snapshot
     }
+    private func requestIsCurrent(_ request:UInt64,pid:Int32) -> Bool {
+        !Task.isCancelled && generation.request==request && process()==pid
+    }
+    private func needsRecovery(_ target:FocusTarget,expected:TargetID) -> Bool {
+        target.inputIssue == .unavailable && (target.id==nil || target.id==expected)
+    }
+    private func recoverTarget(expected:TargetID,request:UInt64) async -> FocusTarget {
+        let unavailable=FocusTarget(id:nil,capability:.unavailable)
+        return await retryWhileCurrent({self.requestIsCurrent(request,pid:expected.process)}) { [self] in
+            let candidate=await probe.read(process:expected.process)
+            guard !needsRecovery(candidate,expected:expected) else {return nil}
+            guard candidate.id==expected,candidate.permitsInput,let progress=ordinaryEditProgress?() else {return candidate}
+            guard let expectedState=progress.expectedState else {return unavailable}
+            // 発行済みキーの反映が遅れても、同じ期限内で本文とキャレットの一致を待つ。
+            guard let actual=await probe.textState(for:expected),actual.matches(expectedState),
+                  requestIsCurrent(request,pid:expected.process) else {return nil}
+            let confirmed=await probe.read(process:expected.process)
+            return needsRecovery(confirmed,expected:expected) ? nil:confirmed
+        } ?? unavailable
+    }
+    private func retryWhileCurrent<Result:Sendable>(_ isCurrent:@escaping @MainActor ()->Bool,
+                                                     attempt:@escaping @MainActor () async -> Result?) async -> Result? {
+        let deadline=clock.elapsed+Self.recoveryLimit
+        let (results,continuation)=AsyncStream<Result>.makeStream(bufferingPolicy:.bufferingNewest(1))
+        // 同期AXが応答しない場合も、期限が来れば問い合わせ結果を待たずに終了する。
+        let expiry=Task {
+            try? await clock.sleep(for:max(.zero,deadline-clock.elapsed))
+            continuation.finish()
+        }
+        let attempts=Task { [self] in
+            defer {continuation.finish()}
+            while !Task.isCancelled,isCurrent(),clock.elapsed<deadline {
+                if let result=await attempt() {
+                    continuation.yield(result);return
+                }
+                guard !Task.isCancelled,isCurrent(),clock.elapsed<deadline else {return}
+                do {try await clock.sleep(for:min(Self.recoveryInterval,max(.zero,deadline-clock.elapsed)))}
+                catch {return}
+            }
+        }
+        defer {expiry.cancel();attempts.cancel()}
+        var iterator=results.makeAsyncIterator()
+        let result=await iterator.next()
+        return !Task.isCancelled && isCurrent() && clock.elapsed<deadline ? result:nil
+    }
     public func invalidate() {
+        invalidate(.changed)
+    }
+    private func invalidate(_ issue:TargetIssue) {
         reading?.cancel();generation.invalidate()
-        onChange?(.init(target:.init(id:nil,capability:.unavailable),epoch:generation.epoch,invalidation:.changed))
+        onChange?(.init(target:.init(id:nil,capability:.unavailable),epoch:generation.epoch,invalidation:issue))
     }
     func replace(_ change:LocalizedTextReplacement,context:InjectionContext,permit:@escaping @MainActor ()->Bool,
                  emit:@escaping @MainActor () -> Bool) async -> LocalizedReplacementOutcome {
@@ -369,12 +464,32 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         }
         let authorized:@MainActor @Sendable ()->Bool = { [weak self] in
             guard let self else {return false}
-            return permit() && !Task.isCancelled && self.generation.epoch==context.epoch && self.generation.target?.id==context.target && self.process()==context.target.process
+            return permit() && !Task.isCancelled && self.isCurrent(context)
         }
-        return await probe.replaceReporting(change,target:context.target,authorize:{await authorized()},emit:{
+        let report=await probe.replaceReporting(change,target:context.target,authorize:{await authorized()},recover:{ [weak self] needsText in
+            await self?.recheckLocalizedFocus(context,needsText:needsText,authorized:authorized)
+        },emit:{
             // actorから戻った後も許可・前面PIDと発行を同じMainActor処理単位で確認する。
             await MainActor.run {authorized() && emit()}
         })
+        if report.diagnostic.reason == .targetChanged,authorized() {invalidate()}
+        return report
+    }
+    private func recheckLocalizedFocus(_ context:InjectionContext,needsText:Bool,authorized:@escaping @MainActor ()->Bool) async -> FocusReadback? {
+        let result:FocusReadback?=await retryWhileCurrent(authorized) { [self] in
+            let candidate=await probe.read(process:context.target.process)
+            guard authorized(),!needsRecovery(candidate,expected:context.target) else {return nil}
+            guard candidate.id==context.target,candidate.permitsInput else {
+                let issue=candidate.inputIssue ?? .changed
+                invalidate(issue == .unavailable ? .changed:issue)
+                return nil
+            }
+            guard needsText else {return .init(text:nil)}
+            guard let state=await probe.textState(for:context.target) else {return nil}
+            return .init(text:state)
+        }
+        if result==nil,authorized() {invalidate(.unavailable)}
+        return result
     }
     public func start() {
         guard polling==nil else {return}
@@ -397,6 +512,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
     }
     public func stop() async {
         for observer in observers {NSWorkspace.shared.notificationCenter.removeObserver(observer)}
-        observers=[];let task=polling;task?.cancel();reading?.cancel();await task?.value;await reading?.value;polling=nil;reading=nil;invalidate()
+        observers=[];let task=polling;task?.cancel();reading?.cancel();await task?.value
+        if let reading {_=await reading.value}
+        polling=nil;reading=nil;invalidate()
     }
 }

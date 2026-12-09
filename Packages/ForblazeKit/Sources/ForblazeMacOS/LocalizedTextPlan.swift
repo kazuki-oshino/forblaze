@@ -41,6 +41,21 @@ struct AccessibleTextState:Equatable,Sendable {
         selection==other.selection && value.utf16.elementsEqual(other.value.utf16) && selectedText.utf16.elementsEqual(other.selectedText.utf16)
     }
 }
+struct OrdinaryEditProgress {
+    let original:AccessibleTextState?
+    let deleted:Int
+    let inserted:String
+
+    var expectedState:AccessibleTextState? {
+        guard let original,let selection=Range(original.selection,in:original.value) else {return nil}
+        let prefix=original.value[..<selection.lowerBound]
+        let prefixDeletions=max(0,deleted-(selection.isEmpty ? 0:1))
+        guard prefixDeletions<=prefix.count else {return nil}
+        let beforeCaret=String(prefix.dropLast(prefixDeletions))+inserted
+        return .init(value:beforeCaret+original.value[selection.upperBound...],
+                     selection:NSRange(location:beforeCaret.utf16.count,length:0),selectedText:"")
+    }
+}
 struct LocalizedTextPlan:Sendable {
     static let maximumUTF16=32_768
     let original:AccessibleTextState

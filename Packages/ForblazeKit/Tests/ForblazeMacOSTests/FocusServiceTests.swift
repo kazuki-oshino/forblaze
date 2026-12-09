@@ -13,7 +13,98 @@ private actor DelayedFocusProbe: FocusProbe {
 @MainActor private final class NoFocusClock:SessionClock {
     func sleep(for duration:Duration) async throws {throw CancellationError()}
 }
+private actor ScriptedFocusProbe:FocusProbe {
+    private let replies:[FocusTarget]
+    private(set) var calls=0
+    init(_ replies:[FocusTarget]) {self.replies=replies}
+    func read(process:Int32) async -> FocusTarget {
+        defer {calls += 1}
+        return replies[min(calls,replies.count-1)]
+    }
+}
+private actor SlowRetryProbe:FocusProbe {
+    let retryStarted=ControlledGate<Bool>()
+    let reply=ControlledGate<FocusTarget>()
+    let valid=FocusTarget(id:.init(process:1,element:1),capability:.editable)
+    private var calls=0
+    func read(process:Int32) async -> FocusTarget {
+        calls += 1
+        switch calls {
+        case 1:return valid
+        case 2:return .init(id:nil,capability:.unavailable)
+        case 3:await retryStarted.send(true);return await reply.next()
+        default:return .init(id:nil,capability:.unavailable)
+        }
+    }
+}
+@MainActor private final class RecordingFocusClock:SessionClock {
+    private let clock=MonotonicSessionClock()
+    private(set) var waits:[Duration]=[]
+    var elapsed:Duration {clock.elapsed}
+    func sleep(for duration:Duration) async throws {
+        waits.append(duration)
+        try await clock.sleep(for:duration)
+    }
+}
 @MainActor struct FocusServiceTests {
+    @Test func transientLossKeepsTheSameTargetEpochForPollingAndSending() async {
+        let valid=FocusTarget(id:.init(process:1,element:1),capability:.editable)
+        let missing=FocusTarget(id:nil,capability:.unavailable)
+        let probe=ScriptedFocusProbe([valid,missing,valid])
+        let focus=AXFocusService(probe:probe,process:{1},clock:MonotonicSessionClock())
+        let initial=await focus.prepare()
+        var changes:[FocusSnapshot]=[]
+        focus.onChange={changes.append($0)}
+        focus.start()
+        let checked=await focus.read()
+        #expect(checked.target==valid && checked.epoch==initial.epoch)
+        #expect(await probe.calls>=3 && changes.isEmpty)
+        await focus.stop()
+    }
+
+    @Test func deadlineRejectsAnAXReplyThatHasNotReturned() async {
+        let probe=SlowRetryProbe()
+        let clock=RecordingFocusClock()
+        let focus=AXFocusService(probe:probe,process:{1},clock:clock)
+        let initial=await focus.prepare()
+        var changes:[FocusSnapshot]=[]
+        focus.onChange={changes.append($0)}
+        focus.start()
+        let reading=Task {await focus.read()}
+        _=await probe.retryStarted.next()
+        let started=ContinuousClock.now
+        let expired=await reading.value
+        let budget=clock.waits.first ?? .zero
+        #expect(budget > .milliseconds(450) && budget <= .milliseconds(500))
+        #expect(started.duration(to:.now) < .seconds(1))
+        #expect(expired.inputIssue == .unavailable && expired.epoch != initial.epoch)
+        await probe.reply.send(probe.valid)
+        await focus.stop()
+        #expect(!changes.contains {$0.target.permitsInput})
+    }
+
+    @Test func recoveryRejectsADifferentElementAndExplicitChangesInvalidateWaitingReads() async {
+        let valid=FocusTarget(id:.init(process:1,element:1),capability:.editable)
+        let other=FocusTarget(id:.init(process:1,element:2),capability:.editable)
+        let probe=ScriptedFocusProbe([valid,.init(id:nil,capability:.unavailable),other])
+        let focus=AXFocusService(probe:probe,process:{1},clock:MonotonicSessionClock())
+        let initial=await focus.prepare()
+        focus.start()
+        let checked=await focus.read()
+        #expect(checked.target==other && checked.epoch != initial.epoch)
+        await focus.stop()
+
+        let slow=SlowRetryProbe(),interrupted=AXFocusService(probe:slow,process:{1},clock:MonotonicSessionClock())
+        _=await interrupted.prepare()
+        interrupted.start()
+        let reading=Task {await interrupted.read()}
+        _=await slow.retryStarted.next()
+        interrupted.invalidate()
+        #expect(await reading.value.inputIssue == .changed)
+        await slow.reply.send(valid)
+        await interrupted.stop()
+    }
+
     @Test func cancelledPreparationCannotAcceptALateEditableReply() async {
         let probe=DelayedFocusProbe()
         let preparing=AXFocusService(probe:probe,process:{1},clock:NoFocusClock())

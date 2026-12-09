@@ -9,6 +9,9 @@ import ForblazeCore
     private let clipboard:(any ClipboardWriter)?
     private let diagnostics:DiagnosticRecorder?
     private var clipboardText:String?
+    private var latestRecognitionText:String?
+    private var recoveryText:String?
+    public var hasRecoveryText:Bool {clipboard != nil && recoveryText != nil}
     private var punctuation:LivePunctuationSession?
     public var punctuationEnabled:()->Bool={false}
     public var copyToClipboardEnabled:()->Bool={false}
@@ -31,13 +34,26 @@ import ForblazeCore
         focus.onChange={ [weak self] snapshot in
             guard let self,let context=self.context else {return}
             if snapshot.epoch != context.epoch || snapshot.target.id != context.target || !snapshot.target.permitsInput {
-                self.punctuation?.invalidate();self.queue?.invalidate();self.onTargetChanged?(context.session,snapshot.epoch,snapshot.inputIssue ?? .changed)
+                self.onTargetChanged?(context.session,snapshot.epoch,snapshot.inputIssue ?? .changed)
+                self.punctuation?.invalidate();self.queue?.invalidate()
             }
         }
     }
     public func update(_ state:SessionState) {
+        if state.phase == .preparing,self.state.phase != .preparing {recoveryText=nil}
+        if state.phase == .stopping,self.state.phase == .listening || self.state.phase == .finishing,
+           case .target=state.lastError,clipboard != nil {
+            let outstanding=queue?.interruptedText ?? ""
+            recoveryText=outstanding.isEmpty ? latestRecognitionText:outstanding
+        }
         self.state=state
         if state.permission != .open {punctuation?.invalidate();queue?.invalidate()}
+    }
+    @discardableResult public func copyRecoveryText() -> Bool {
+        guard state.phase == .idle,let clipboard,let recoveryText else {return false}
+        clipboard.write(recoveryText)
+        self.recoveryText=nil
+        return true
     }
     public func prepare(session:SessionID) async throws -> TargetEpoch {
         await close();try Task.checkCancellation()
@@ -88,12 +104,13 @@ import ForblazeCore
         if punctuation != nil {corrected=transform.applyWithProtection(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters)}
         else {corrected=transform.apply(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters).map {TransformedText(text:$0)}}
         guard let corrected else {onFailure?(result.session);return}
+        if clipboard != nil,!corrected.text.isEmpty {latestRecognitionText=corrected.text}
         let value=SegmentText(id:result.segment,range:result.range,text:corrected.text,isFinal:result.isFinal,protectedPunctuation:corrected.protectedPunctuation)
         if let punctuation {punctuation.receive(value,receivedAt:receivedAt,handoff:handoff)} else {queue?.enqueue(value,receivedAt:receivedAt,handoff:handoff)}
     }
     public func drain() async {await punctuation?.finish();await queue?.drain()}
     public func close() async {
-        recognitionVocabulary=RecognitionVocabulary()
+        recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil
         context=nil;punctuation?.invalidate()
         await queue?.close();await punctuation?.close();punctuation=nil;queue=nil;transform=TextTransform {$0}
         await focus.stop()
