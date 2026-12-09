@@ -8,7 +8,7 @@ macOS向けの日本語音声入力アプリ。
 ## 動作環境
 
 macOS 26以降のApple Silicon Macが必要。
-ビルドにはXcode、Python 3、[just](https://github.com/casey/just)を使う。Xcode 26.3でビルドを確認している。
+ビルドにはXcode 27以降、Python 3、[just](https://github.com/casey/just)を使う。Xcode 27.2でビルドを確認している。
 インストールには自分のApple Development署名証明書を用意する。
 
 ## インストール

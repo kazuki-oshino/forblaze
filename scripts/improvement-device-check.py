@@ -15,10 +15,9 @@ output.parent.mkdir(parents=True, exist_ok=True)
 subprocess.run(["swift", "build", "--package-path", str(ROOT / "Packages/ForblazeKit")], check=True)
 folder = Path(subprocess.check_output(["swift", "build", "--package-path", str(ROOT / "Packages/ForblazeKit"),
                                      "--show-bin-path"], text=True).strip())
-objects = [path for module in ("ForblazeCore", "ForblazeApplication", "ForblazeMacOS")
-           for path in sorted((folder / f"{module}.build").glob("*.o"))]
+libraries = [folder / f"lib{module}.a" for module in ("ForblazeCore", "ForblazeApplication", "ForblazeMacOS")]
 binary = output.parent / "device-check"
 subprocess.run(["swiftc", "-swift-version", "6", "-parse-as-library", "-target", "arm64-apple-macosx26.0",
-                "-I", str(folder / "Modules"), str(ROOT / "tools/improvement-check/device.swift"),
-                *map(str, objects), "-o", str(binary)], check=True)
+                "-I", str(folder), str(ROOT / "tools/improvement-check/device.swift"),
+                *map(str, libraries), "-o", str(binary)], check=True)
 subprocess.run([str(binary), "--" + args.mode, str(output)], check=True)

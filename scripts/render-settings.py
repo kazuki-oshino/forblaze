@@ -15,8 +15,8 @@ resources=contents/'Resources';resources.mkdir(parents=True,exist_ok=True)
 shutil.copyfile(ROOT/'Forblaze/Resources/Assets.xcassets/AppIcon.appiconset/icon_512x512@2x.png',resources/'AppIcon.png')
 with (contents/'Info.plist').open('wb') as handle:
     plistlib.dump({'CFBundleIdentifier':'dev.kazuki-oshino.forblaze.settings-preview','CFBundleExecutable':binary.name,'CFBundleName':'ForblazeSettingsPreview','CFBundlePackageType':'APPL'},handle)
-objects=sorted((folder/'ForblazeCore.build').glob('*.o'))+sorted((folder/'ForblazeApplication.build').glob('*.o'))
+libraries=[folder/f'lib{module}.a' for module in ('ForblazeCore','ForblazeApplication')]
 sources=sorted((ROOT/'Forblaze/Features/Settings').glob('*.swift'))+[ROOT/'Forblaze/Presentation/TextEditingMenu.swift',ROOT/'tools/settings-preview/main.swift']
-subprocess.run(['swiftc','-swift-version','6','-parse-as-library','-target','arm64-apple-macosx26.0','-I',str(folder/'Modules'),*[str(p) for p in sources+objects],'-o',str(binary)],cwd=ROOT,check=True)
+subprocess.run(['swiftc','-swift-version','6','-parse-as-library','-target','arm64-apple-macosx26.0','-I',str(folder),*[str(p) for p in sources+libraries],'-o',str(binary)],cwd=ROOT,check=True)
 subprocess.run([str(binary),str(output),*sys.argv[1:]],cwd=ROOT,check=True)
 print('描画結果: '+str(output))

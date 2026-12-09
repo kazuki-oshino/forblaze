@@ -30,12 +30,11 @@ def main():
     subprocess.run(["swift", "build", "--package-path", str(ROOT / "Packages/ForblazeKit")], check=True)
     folder = Path(subprocess.check_output(["swift", "build", "--package-path", str(ROOT / "Packages/ForblazeKit"),
                                          "--show-bin-path"], text=True).strip())
-    objects = [path for module in ("ForblazeCore", "ForblazeApplication", "ForblazeMacOS")
-               for path in sorted((folder / f"{module}.build").glob("*.o"))]
+    libraries = [folder / f"lib{module}.a" for module in ("ForblazeCore", "ForblazeApplication", "ForblazeMacOS")]
     binary = output / "comparison"
     subprocess.run(["swiftc", "-swift-version", "6", "-parse-as-library", "-target", "arm64-apple-macosx26.0",
-                    "-I", str(folder / "Modules"), str(ROOT / "tools/improvement-check/main.swift"),
-                    *map(str, objects), "-o", str(binary)], check=True)
+                    "-I", str(folder), str(ROOT / "tools/improvement-check/main.swift"),
+                    *map(str, libraries), "-o", str(binary)], check=True)
     if args.prepare_model:
         subprocess.run([str(binary), "--prepare-model"], check=True)
     subprocess.run(["sandbox-exec", "-p", "(version 1) (allow default) (deny network*)",
