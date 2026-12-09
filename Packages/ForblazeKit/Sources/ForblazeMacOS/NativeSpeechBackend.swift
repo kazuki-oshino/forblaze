@@ -42,8 +42,7 @@ import ForblazeApplication
     var onProgress: ((Double) -> Void)?
     private var progressTask:Task<Void,Never>?
     private let accepting=AudioGate()
-    private var engine:AVAudioEngine?
-    private var hasTap=false
+    private let capture=MicrophoneCapture()
     private var analyzer:SpeechAnalyzer?
     private var transcriber:DictationTranscriber?
     private var audioInput:AsyncStream<AnalyzerInput>.Continuation?
@@ -57,7 +56,7 @@ import ForblazeApplication
     var resourceSnapshot:SpeechResourceSnapshot? {
         .init(rawAudioPeak:rawPeak.value,analyzerInputPeak:inputPeak.value,recognitionPeak:outputPeak.value,
               audioStreams:(samples == nil ? 0 : 1)+(audioInput == nil ? 0 : 1),
-              resultStreams:resultOutput == nil ? 0 : 1,captureRunning:engine?.isRunning == true)
+              resultStreams:resultOutput == nil ? 0 : 1,captureRunning:capture.isRunning)
     }
     private var active:SessionID?
     func prepare(session:SessionID,farField:Bool,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error> {
@@ -178,21 +177,13 @@ import ForblazeApplication
         return output.stream
     }
     func startCapture(bufferSize:SpeechBufferSize) throws {
-        let engine=AVAudioEngine();self.engine=engine
-        let node=engine.inputNode,format=node.outputFormat(forBus:0)
-        guard format.sampleRate>0,format.channelCount>0,format.commonFormat == .pcmFormatFloat32,let samples else {throw SessionFailure.audioDevice}
-        accepting.set(true)
-        let gate=accepting
-        node.installTap(onBus:0,bufferSize:AVAudioFrameCount(bufferSize.rawValue),format:format,block:AudioTapBridge.callback(gate:gate,samples:samples,peak:rawPeak))
-        hasTap=true;engine.prepare();try engine.start()
+        guard let samples else {throw SessionFailure.audioDevice}
+        try capture.start(bufferSize:bufferSize,gate:accepting,samples:samples,peak:rawPeak)
     }
     func closeInput() {accepting.set(false)}
     func stopCapture() async {
         closeInput()
-        if let engine {
-            if hasTap {engine.inputNode.removeTap(onBus:0)}
-            hasTap=false;engine.stop();engine.reset();self.engine=nil
-        }
+        capture.stop()
         samples?.finish();samples=nil
         await conversionTask?.value;conversionTask=nil
         audioInput?.finish();audioInput=nil

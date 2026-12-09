@@ -59,6 +59,7 @@ import ForblazeApplication
             return targetNotice?.message
         case .permissionLost:return "権限またはキー監視を確認してください"
         case .audioDevice:return "マイクの接続または音声形式を確認してください"
+        case .recordingLimit:return "Nanoの録音が10分の上限に達しました"
         case .preparation:return "モデルまたはマイクの準備に失敗しました"
         case .recognition:return "音声認識が終了しました"
         case .cleanup:return "終了処理が完了していません"

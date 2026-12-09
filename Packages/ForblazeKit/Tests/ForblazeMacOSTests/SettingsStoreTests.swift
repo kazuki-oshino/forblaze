@@ -4,6 +4,23 @@ import ForblazeApplication
 import ForblazeCore
 import ForblazeMacOS
 @MainActor struct SettingsStoreTests {
+    @Test func recognitionEnginePersistsAndOldSettingsDefaultToApple() throws {
+        let old=Data(#"{"binding":{"version":1,"keyCode":101,"modifiers":0},"farField":true,"sounds":true}"#.utf8)
+        let previous=try JSONDecoder().decode(AppSettings.self,from:old)
+        let previousJSON=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(previous)) as? [String:Any])
+        #expect(previousJSON["speechEngine"] as? String == "apple")
+        var upgraded=previousJSON
+        upgraded["speechEngine"]="cohereNano"
+        let nano=try JSONDecoder().decode(AppSettings.self,from:JSONSerialization.data(withJSONObject:upgraded))
+        let name="forblaze.tests."+UUID().uuidString,defaults=UserDefaults(suiteName:name)!
+        defer {defaults.removePersistentDomain(forName:name)}
+        let store=UserDefaultsSettingsStore(defaults:defaults)
+        try store.replace(.valid(nano))
+        guard case .valid(let loaded)=try store.load() else {Issue.record("保存した設定が読めない");return}
+        let restored=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(loaded)) as? [String:Any])
+        #expect(restored["speechEngine"] as? String == "cohereNano")
+        #expect(loaded.binding==previous.binding)
+    }
     @Test func outputSilencingIsOptInAndSurvivesReload() throws {
         let old=Data("{\"binding\":{\"version\":1,\"keyCode\":101,\"modifiers\":0},\"farField\":true,\"sounds\":true}".utf8)
         var migrated=try JSONDecoder().decode(AppSettings.self,from:old)

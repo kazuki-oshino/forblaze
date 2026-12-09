@@ -6,7 +6,7 @@ spec=importlib.util.spec_from_file_location('architecture',Path(__file__).with_n
 a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
 class Architecture(unittest.TestCase):
     def test_graph(self):
-        valid={'ForblazeCore':[],'ForblazeApplication':['ForblazeCore'],'ForblazeMacOS':['ForblazeApplication','ForblazeCore']}
+        valid={'ForblazeCore':[],'ForblazeApplication':['ForblazeCore'],'ForblazeMacOS':['ForblazeApplication','ForblazeCore'],'ForblazeCohere':['ForblazeApplication','FluidAudio']}
         a.validate_graph(valid)
         for graph in [dict(valid,ForblazeCore=['ForblazeMacOS']),dict(valid,ForblazeApplication=['ForblazeMacOS']),dict(valid,ForblazeMacOS=[])]:
             with self.assertRaises(ValueError):a.validate_graph(graph)

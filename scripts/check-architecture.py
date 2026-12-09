@@ -3,8 +3,8 @@ from pathlib import Path
 import json
 import re
 import subprocess
-EXPECTED={'ForblazeCore':[], 'ForblazeApplication':['ForblazeCore'], 'ForblazeMacOS':['ForblazeApplication','ForblazeCore']}
-FORBIDDEN={'AppKit','SwiftUI','Observation','Speech','AVFoundation','ApplicationServices','CoreGraphics','ForblazeMacOS'}
+EXPECTED={'ForblazeCore':[], 'ForblazeApplication':['ForblazeCore'], 'ForblazeMacOS':['ForblazeApplication','ForblazeCore'], 'ForblazeCohere':['ForblazeApplication','FluidAudio']}
+FORBIDDEN={'AppKit','SwiftUI','Observation','Speech','AVFoundation','ApplicationServices','CoreGraphics','ForblazeMacOS','ForblazeCohere','FluidAudio'}
 def validate_graph(graph):
     for name,deps in EXPECTED.items():
         if set(graph.get(name,[]))!=set(deps):raise ValueError('依存方向違反: '+name)
@@ -12,7 +12,7 @@ def imports(text):
     return re.findall(r'\bimport\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?(\w+)',text)
 def validate_imports(root):
     paths=[(root/'Packages/ForblazeKit/Sources'/name,FORBIDDEN|({'ForblazeApplication'} if name=='ForblazeCore' else set())) for name in ('ForblazeCore','ForblazeApplication')]
-    paths += [(root/'Forblaze'/name,{'ForblazeMacOS'}) for name in ('Features','Presentation')]
+    paths += [(root/'Forblaze'/name,{'ForblazeMacOS','ForblazeCohere','FluidAudio'}) for name in ('Features','Presentation')]
     paths += [(root/'Packages/ForblazeKit/Sources/ForblazeMacOS',{'Forblaze'})]
     for folder,denied in paths:
         for p in folder.rglob('*.swift'):

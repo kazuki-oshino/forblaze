@@ -37,10 +37,26 @@ actor AudioConversion {
         output=format
     }
     func finish() throws -> [AnalyzerInput] {
+        try finishPCM().map {AnalyzerInput(buffer:$0)}
+    }
+    func convert(_ samples:AudioSamples) throws -> AnalyzerInput? {
+        try convertPCM(samples).map {AnalyzerInput(buffer:$0)}
+    }
+    func convertMonoFloatSamples(_ samples:AudioSamples) throws -> [Float] {
+        try convertPCM(samples).map(monoFloatSamples) ?? []
+    }
+    func finishMonoFloatSamples() throws -> [Float] {
+        try finishPCM().flatMap(monoFloatSamples)
+    }
+    private func monoFloatSamples(_ buffer:AVAudioPCMBuffer) throws -> [Float] {
+        guard buffer.format.channelCount==1,let data=buffer.floatChannelData else {throw SessionFailure.audioDevice}
+        return Array(UnsafeBufferPointer(start:data[0],count:Int(buffer.frameLength)))
+    }
+    private func finishPCM() throws -> [AVAudioPCMBuffer] {
         guard !finished else {return []}
         finished=true
         guard let converter else {return []}
-        var tail:[AnalyzerInput]=[]
+        var tail:[AVAudioPCMBuffer]=[]
         while true {
             try Task.checkCancellation()
             guard let converted=AVAudioPCMBuffer(pcmFormat:output,frameCapacity:4096) else {throw SessionFailure.audioDevice}
@@ -49,12 +65,12 @@ actor AudioConversion {
                 state.pointee = .endOfStream;return nil
             }
             guard status != .error,error == nil else {throw SessionFailure.audioDevice}
-            if converted.frameLength>0 {tail.append(AnalyzerInput(buffer:converted))}
+            if converted.frameLength>0 {tail.append(converted)}
             if status == .endOfStream {return tail}
             guard converted.frameLength>0 else {throw SessionFailure.audioDevice}
         }
     }
-    func convert(_ samples:AudioSamples) throws -> AnalyzerInput? {
+    private func convertPCM(_ samples:AudioSamples) throws -> AVAudioPCMBuffer? {
         guard !finished,samples.sampleRate>0,let first=samples.channels.first,!first.isEmpty,
               samples.channels.allSatisfy({$0.count==first.count}),
               let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:samples.sampleRate,channels:UInt32(samples.channels.count),interleaved:false),
@@ -77,7 +93,6 @@ actor AudioConversion {
         }
         guard status != .error,error == nil else {throw SessionFailure.audioDevice}
         guard converted.frameLength>0 else {return nil}
-        // AnalyzerInputはSDKがSendableを保証する。以後このバッファを変更しない。
-        return AnalyzerInput(buffer:converted)
+        return converted
     }
 }

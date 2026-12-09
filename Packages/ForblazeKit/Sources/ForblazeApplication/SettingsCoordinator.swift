@@ -1,4 +1,6 @@
 import ForblazeCore
+public enum SpeechEngine: String, Codable, CaseIterable, Sendable {case apple, cohereNano}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var binding: TriggerBinding
     public var farField: Bool
@@ -10,13 +12,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var prewarmRecognition:Bool
     public var speechBufferSize:SpeechBufferSize
     public var balancedInput:Bool
-    public init(binding: TriggerBinding = .defaultBinding, farField: Bool = true, sounds: Bool = true,punctuationCorrection:Bool=false,forblazeMode:Bool=false,copyToClipboard:Bool=false,prewarmRecognition:Bool=false,speechBufferSize:SpeechBufferSize = .standard,balancedInput:Bool=false,muteOutputDuringDictation:Bool=false) {
+    public var speechEngine: SpeechEngine
+    public init(binding: TriggerBinding = .defaultBinding, farField: Bool = true, sounds: Bool = true,punctuationCorrection:Bool=false,forblazeMode:Bool=false,copyToClipboard:Bool=false,prewarmRecognition:Bool=false,speechBufferSize:SpeechBufferSize = .standard,balancedInput:Bool=false,muteOutputDuringDictation:Bool=false,speechEngine:SpeechEngine = .apple) {
         self.binding = binding; self.farField = farField; self.sounds = sounds;self.punctuationCorrection=punctuationCorrection;self.forblazeMode=forblazeMode
         self.copyToClipboard=copyToClipboard
         self.prewarmRecognition=prewarmRecognition;self.speechBufferSize=speechBufferSize;self.balancedInput=balancedInput
         self.muteOutputDuringDictation=muteOutputDuringDictation
+        self.speechEngine=speechEngine
     }
-    private enum CodingKeys:String,CodingKey {case binding,farField,sounds,punctuationCorrection,forblazeMode,copyToClipboard,prewarmRecognition,speechBufferSize,balancedInput,muteOutputDuringDictation}
+    private enum CodingKeys:String,CodingKey {case binding,farField,sounds,punctuationCorrection,forblazeMode,copyToClipboard,prewarmRecognition,speechBufferSize,balancedInput,muteOutputDuringDictation,speechEngine}
     public init(from decoder:any Decoder) throws {
         let values=try decoder.container(keyedBy:CodingKeys.self)
         binding=try values.decode(TriggerBinding.self,forKey:.binding)
@@ -29,6 +33,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         prewarmRecognition=try values.decodeIfPresent(Bool.self,forKey:.prewarmRecognition) ?? false
         speechBufferSize=try values.decodeIfPresent(SpeechBufferSize.self,forKey:.speechBufferSize) ?? .standard
         balancedInput=try values.decodeIfPresent(Bool.self,forKey:.balancedInput) ?? false
+        speechEngine=try values.decodeIfPresent(SpeechEngine.self,forKey:.speechEngine) ?? .apple
     }
     public var isValid: Bool { binding.isValid }
 }
@@ -126,10 +131,16 @@ public enum SettingsFailure: Error, Equatable, Sendable {
         persist(next)
     }
     public func setBufferSize(_ size:SpeechBufferSize,isIdle:Bool) {
+        setPreference(\.speechBufferSize,to:size,isIdle:isIdle)
+    }
+    public func setSpeechEngine(_ engine:SpeechEngine,isIdle:Bool) {
+        setPreference(\.speechEngine,to:engine,isIdle:isIdle)
+    }
+    private func setPreference<Value>(_ key:WritableKeyPath<AppSettings,Value>,to value:Value,isIdle:Bool) {
         guard !requiresRecovery else {error = .restore;onChange?();return}
         guard isIdle else {error = .sessionActive;onChange?();return}
         guard var next=current,next.isValid else {error = .corrupt;onChange?();return}
-        next.speechBufferSize=size
+        next[keyPath:key]=value
         persist(next)
     }
     private func persist(_ next:AppSettings) {

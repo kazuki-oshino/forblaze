@@ -10,7 +10,7 @@ public struct TargetEpoch: Equatable, Sendable {
 public enum SessionPhase: Equatable, Sendable { case idle, preparing, listening, finishing, stopping }
 public enum InputPermission: Equatable, Sendable { case closed, open, suspended }
 public enum SessionFailure: Error, Equatable, Sendable {
-    case preparation, recognition, cleanup, finalizationTimeout, permissionLost, audioDevice, interrupted, injection
+    case preparation, recognition, cleanup, finalizationTimeout, permissionLost, audioDevice, recordingLimit, interrupted, injection
     case target(TargetIssue)
 }
 public enum SessionEvent: Sendable {

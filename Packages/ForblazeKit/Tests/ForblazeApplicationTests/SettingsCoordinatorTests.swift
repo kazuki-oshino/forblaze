@@ -29,6 +29,16 @@ import ForblazeApplication
     }
 }
 @MainActor struct SettingsCoordinatorTests {
+    @Test func speechEngineSwitchOnlyAppliesWhileIdleAndRollsBackOnSaveFailure() {
+        let store=FakeStore(),settings=SettingsCoordinator(trigger:FakeTrigger(),store:store)
+        settings.setSpeechEngine(.cohereNano,isIdle:false)
+        #expect(settings.current?.speechEngine == .apple && settings.error == .sessionActive)
+        settings.setSpeechEngine(.cohereNano,isIdle:true)
+        #expect(store.value == .valid(.init(speechEngine:.cohereNano)))
+        store.failSaveCount=1
+        settings.setSpeechEngine(.apple,isIdle:true)
+        #expect(settings.current?.speechEngine == .cohereNano && settings.error == .save)
+    }
     @Test func performanceSettingsPreserveOldDefaultsRollbackAndSurviveKeyChanges() {
         let store=FakeStore(),settings=SettingsCoordinator(trigger:FakeTrigger(),store:store)
         #expect(settings.current?.speechBufferSize == .standard && settings.current?.prewarmRecognition==false)

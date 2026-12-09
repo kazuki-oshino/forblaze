@@ -46,6 +46,10 @@ import ForblazeApplication
         get {preferences?.speechBufferSize ?? .standard}
         set {settings.setBufferSize(newValue,isIdle:editingReady && session.state.phase == .idle);update()}
     }
+    var speechEngine:SpeechEngine {
+        get {preferences?.speechEngine ?? .apple}
+        set {settings.setSpeechEngine(newValue,isIdle:editingReady && session.state.phase == .idle);update()}
+    }
     var canEditOptions:Bool {editingReady && sessionIdle && current != nil && error != .restore}
     private func setOption(_ option:SettingsOption,enabled:Bool) {
         settings.setOption(option,enabled:enabled,isIdle:editingReady && session.state.phase == .idle)
@@ -58,6 +62,7 @@ import ForblazeApplication
     private let observations:()->[SpeechObservation]
     var onPermission:((PermissionKind)->Void)?
     var onRefresh:(()->Void)?
+    var onDownloadNano:(()->Void)?
     var onLoginChanged:((Bool)->Void)?
     private(set) var launchAtLogin=false
     private(set) var loginMessage:String?

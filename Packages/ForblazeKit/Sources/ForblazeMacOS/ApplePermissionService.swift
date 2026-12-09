@@ -6,6 +6,8 @@ import Speech
 import ForblazeApplication
 @MainActor public final class ApplePermissionService: PermissionService {
     public var eventTap: EventTapStatus = .unknown
+    public var speechEngine: SpeechEngine = .apple
+    public var cohereModelStatus: ModelStatus = .missing
     private let inputMonitoringAccess: () -> Bool
     private let requestInputMonitoringAccess: () -> Bool
     private let openSettings: (URL) -> Bool
@@ -22,6 +24,7 @@ import ForblazeApplication
         self.openSettings=openSettings
     }
     public func snapshot() async -> Availability {
+        let engine=speechEngine
         let microphone: PermissionStatus
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: microphone = .granted
@@ -38,20 +41,23 @@ import ForblazeApplication
         case .denied: speech = .denied
         @unknown default: speech = .unknown
         }
-        let module = Self.module(farField: true)
         let model: ModelStatus
-        switch await AssetInventory.status(forModules: [module]) {
-        case .unsupported: model = .unsupported
-        case .supported: model = .missing
-        case .downloading: model = .downloading
-        case .installed: model = .installed
-        @unknown default: model = .unknown
+        if engine == .cohereNano {model=cohereModelStatus}
+        else {
+            switch await AssetInventory.status(forModules: [Self.module(farField:true)]) {
+            case .unsupported: model = .unsupported
+            case .supported: model = .missing
+            case .downloading: model = .downloading
+            case .installed: model = .installed
+            @unknown default: model = .unknown
+            }
         }
+        if engine != speechEngine {return await snapshot()}
         return Availability(permissions: [
             .inputMonitoring: inputMonitoringAccess() ? .granted : .denied,
             .accessibility: AXIsProcessTrusted() ? .granted : .denied,
             .microphone: microphone, .speech: speech
-        ], model: model, eventTap: eventTap)
+        ], model:model,eventTap:eventTap,speechEngine:engine)
     }
     public func request(_ kind: PermissionKind) async -> Bool {
         switch kind {

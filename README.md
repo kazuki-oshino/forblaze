@@ -39,9 +39,18 @@ just run
 
 手入力や入力先の切り替えでも音声入力は終了する。パスワード欄など、入力できない欄もある。
 
+### 認識モデルを選ぶ
+
+「設定」→「音声入力」→「使用するモデル」で Apple と Cohere Transcribe 2 Nano を切り替えられる。
+Apple は録音中から文字を入力する。Nano は同じキーで録音を止めてから、日本語を認識して入力する。
+
+Nano の初回利用時は「ダウンロード」で約530 MBのモデルを取得する。「準備完了」になれば音声認識はこのMacで完結し、個人辞書の置換も使える。
+Nano の録音は10分を超えると中断する。
+モデルは [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) の [Core ML 版](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) を使用する。
+
 ## 句読点補正
 
-Jevによる句読点補正は任意で、初期状態はオフ。
+Apple で利用できる Jev による句読点補正は任意で、初期状態はオフ。
 使う場合はリポジトリ直下の`.env`に自分のAPIキーを設定し、アプリを再起動して「音声入力」→「句読点を補正する」をオンにする。
 
 ```dotenv

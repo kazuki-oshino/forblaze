@@ -1,6 +1,15 @@
 import Testing
 import ForblazeApplication
 struct AvailabilityTests {
+    @Test func nanoRequiresItsOwnModelWithoutAppleSpeechPermission() {
+        let granted:[PermissionKind:PermissionStatus]=[.inputMonitoring:.granted,.accessibility:.granted,.microphone:.granted,.speech:.denied]
+        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:.cohereNano).canStart)
+        for status in [ModelStatus.missing,.downloading,.preparing,.failed] {
+            let availability=Availability(permissions:granted,model:status,eventTap:.available,speechEngine:.cohereNano)
+            #expect(availability.blockers == ["model"])
+        }
+        #expect(!Availability(permissions:granted,model:.installed,eventTap:.available).canStart)
+    }
     @Test func independentStatesAndModelPreparation() {
         let granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map{($0,PermissionStatus.granted)})
         #expect(!Availability().canStart)

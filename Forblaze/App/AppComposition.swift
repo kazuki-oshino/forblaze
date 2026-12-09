@@ -11,6 +11,7 @@ import ForblazeApplication
     private let outputVolume:(any OutputVolumeControl)?
     func shouldPresentInitialSetup(for availability:Availability) -> Bool {
         guard !initialSetupProcessed else {return false}
+        if availability.model == .preparing,availability.blockers == ["model"] {return false}
         initialSetupProcessed=true
         return !availability.canStart
     }
@@ -21,9 +22,15 @@ import ForblazeApplication
         session=SessionCoordinator(speech:speech,clock:clock,canStart:canStart,input:input,diagnostics:diagnostics)
         settings=SettingsCoordinator(trigger:trigger,store:store)
         let settings=self.settings
-        input?.punctuationEnabled={ [weak settings] in settings?.current?.punctuationCorrection ?? false }
+        input?.punctuationEnabled={ [weak settings] in
+            guard let preferences=settings?.current else {return false}
+            return preferences.speechEngine == .apple && preferences.punctuationCorrection
+        }
         input?.copyToClipboardEnabled={ [weak settings] in settings?.current?.copyToClipboard ?? false }
-        input?.balancedInputEnabled={ [weak settings] in settings?.current?.balancedInput ?? false }
+        input?.balancedInputEnabled={ [weak settings] in
+            guard let preferences=settings?.current else {return false}
+            return preferences.speechEngine == .apple && preferences.balancedInput
+        }
         let session=self.session
         model=DictationViewModel(toggle:{ [weak session] in session?.toggle() },
                                 copyRecovery:{ [weak input] in input?.copyRecoveryText() ?? false })

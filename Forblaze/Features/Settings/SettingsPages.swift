@@ -5,28 +5,51 @@ import ForblazeCore
 @MainActor struct SettingsVoicePage:View {
     @Bindable var model:SettingsViewModel
     var body:some View {
-        SettingsGroup(title:"集音") {
+        SettingsGroup(title:"認識モデル") {
             SettingsCard {
-                SettingsToggleRow(title:"離れた場所からの声を拾う",detail:"Macから少し離れて話すときの音声認識を優先します。",identifier:"farField",isOn:$model.farField)
-                    .disabled(!model.canEditOptions)
+                SettingsRow(title:"使用するモデル",detail:engineDetail) {
+                    Picker("使用するモデル",selection:$model.speechEngine) {
+                        Text("Apple").tag(SpeechEngine.apple)
+                        Text("Cohere Transcribe 2 Nano").tag(SpeechEngine.cohereNano)
+                    }.labelsHidden().accessibilityIdentifier("speechEngine").disabled(!model.canEditOptions)
+                }
+                if model.speechEngine == .cohereNano {
+                    Divider().padding(.horizontal,18)
+                    SettingsRow(title:"Nanoの準備",detail:nanoDetail) {
+                        if model.availability.model == .missing || model.availability.model == .failed {
+                            Button(model.availability.model == .failed ? "再試行":"ダウンロード") {model.onDownloadNano?()}
+                                .buttonStyle(SettingsActionStyle()).accessibilityIdentifier("downloadNano")
+                        } else if model.availability.model == .preparing || model.availability.model == .downloading {
+                            ProgressView().controlSize(.small).accessibilityLabel(nanoDetail)
+                        }
+                    }
+                }
             }
         }
-        SettingsGroup(title:"文章の補正") {
-            SettingsCard {
-                SettingsToggleRow(title:"句読点を補正する",detail:"「、」「。」を前後の言葉に合わせて整えます。",identifier:"punctuationCorrection",isOn:$model.punctuationCorrection)
-                    .disabled(!model.canEditOptions)
-                Divider().padding(.horizontal,18)
-                VStack(alignment:.leading,spacing:10) {
-                    Label("Jevによる句読点の判定",systemImage:"network")
-                        .font(.system(size:12,weight:.semibold))
-                    Text("有効にすると、句読点の前後の文章をJevに送信します。送信した文章・判定結果・使用トークン数は、このMacに保存されます。")
-                        .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
-                    Text("既存の句読点を置換・削除します。新しい位置への追加や、文章全体の書き換えは行いません。")
-                        .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
-                }.padding(18)
+        if model.speechEngine == .apple {
+            SettingsGroup(title:"集音") {
+                SettingsCard {
+                    SettingsToggleRow(title:"離れた場所からの声を拾う",detail:"Macから少し離れて話すときの音声認識を優先します。",identifier:"farField",isOn:$model.farField)
+                        .disabled(!model.canEditOptions)
+                }
             }
-            if model.punctuationCorrection && !model.punctuationAvailable {
-                SettingsNote(text:"APIキーを読み込めません。.envにTYPESAFE_API_KEYを設定して、アプリを再起動してください。それまでは補正せず入力します。",symbol:"exclamationmark.triangle",warning:true)
+            SettingsGroup(title:"文章の補正") {
+                SettingsCard {
+                    SettingsToggleRow(title:"句読点を補正する",detail:"「、」「。」を前後の言葉に合わせて整えます。",identifier:"punctuationCorrection",isOn:$model.punctuationCorrection)
+                        .disabled(!model.canEditOptions)
+                    Divider().padding(.horizontal,18)
+                    VStack(alignment:.leading,spacing:10) {
+                        Label("Jevによる句読点の判定",systemImage:"network")
+                            .font(.system(size:12,weight:.semibold))
+                        Text("有効にすると、句読点の前後の文章をJevに送信します。送信した文章・判定結果・使用トークン数は、このMacに保存されます。")
+                            .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
+                        Text("既存の句読点を置換・削除します。新しい位置への追加や、文章全体の書き換えは行いません。")
+                            .font(.system(size:12)).foregroundStyle(.secondary).lineSpacing(4)
+                    }.padding(18)
+                }
+                if model.punctuationCorrection && !model.punctuationAvailable {
+                    SettingsNote(text:"APIキーを読み込めません。.envにTYPESAFE_API_KEYを設定して、アプリを再起動してください。それまでは補正せず入力します。",symbol:"exclamationmark.triangle",warning:true)
+                }
             }
         }
         SettingsGroup(title:"クリップボード") {
@@ -37,10 +60,12 @@ import ForblazeCore
         }
         SettingsGroup(title:"反応の調整") {
             SettingsCard {
-                SettingsToggleRow(title:"開始前に認識の準備をする",detail:"録音せずに準備します。開始時の待ちを減らせる場合がありますが、待機中のメモリー使用量が増えます。",identifier:"prewarmRecognition",isOn:$model.prewarmRecognition)
-                Divider().padding(.horizontal,18)
-                SettingsToggleRow(title:"訂正をまとめて反映する",detail:"最初の文字はすぐに入力し、揺れる訂正だけを短く待ちます。遅れて届く句読点補正は見送ります。",identifier:"balancedInput",isOn:$model.balancedInput)
-                Divider().padding(.horizontal,18)
+                if model.speechEngine == .apple {
+                    SettingsToggleRow(title:"開始前に認識の準備をする",detail:"録音せずに準備します。開始時の待ちを減らせる場合がありますが、待機中のメモリー使用量が増えます。",identifier:"prewarmRecognition",isOn:$model.prewarmRecognition)
+                    Divider().padding(.horizontal,18)
+                    SettingsToggleRow(title:"訂正をまとめて反映する",detail:"最初の文字はすぐに入力し、揺れる訂正だけを短く待ちます。遅れて届く句読点補正は見送ります。",identifier:"balancedInput",isOn:$model.balancedInput)
+                    Divider().padding(.horizontal,18)
+                }
                 VStack(alignment:.leading,spacing:8) {
                     Picker("音声の受け取り間隔",selection:$model.speechBufferSize) {
                         Text("標準").tag(SpeechBufferSize.standard)
@@ -54,6 +79,20 @@ import ForblazeCore
             }.disabled(!model.canEditOptions)
         }
         SettingsNote(text:"変更は自動で保存され、次の音声入力から使われます。",symbol:"checkmark.circle")
+    }
+    private var engineDetail:String {
+        model.speechEngine == .apple
+            ? "話している途中から文字を入力します。"
+            : "録音を止めると、このMacで日本語を認識して入力します。"
+    }
+    private var nanoDetail:String {
+        switch model.availability.model {
+        case .installed:"準備完了"
+        case .downloading:"モデルをダウンロードしています。"
+        case .preparing:"認識の準備をしています。初回は時間がかかる場合があります。"
+        case .failed:"モデルを準備できませんでした。"
+        default:"約530 MBのモデルを初回に取得します。"
+        }
     }
 }
 
@@ -240,7 +279,7 @@ private struct SettingsBlazePreview:View {
         }
         SettingsGroup(title:"アクセス権") {
             SettingsCard {
-                ForEach(PermissionKind.allCases,id:\.self) {kind in
+                ForEach(model.availability.requiredPermissions,id:\.self) {kind in
                     SettingsRow(title:title(kind),detail:detail(kind)) {
                         HStack(spacing:12) {
                             statusLabel(status(kind),ready:model.availability.permissions[kind] == .granted)
@@ -248,7 +287,7 @@ private struct SettingsBlazePreview:View {
                                 .buttonStyle(SettingsActionStyle()).accessibilityLabel(title(kind)+"を確認")
                         }
                     }
-                    if kind != PermissionKind.allCases.last {Divider().padding(.horizontal,18)}
+                    if kind != model.availability.requiredPermissions.last {Divider().padding(.horizontal,18)}
                 }
             }
         }
@@ -310,7 +349,9 @@ private struct SettingsBlazePreview:View {
         switch model.availability.model {
         case .installed:"準備完了"
         case .downloading:"ダウンロード中"
-        case .missing:"初回入力時に取得"
+        case .missing:model.speechEngine == .apple ? "初回入力時に取得":"音声入力の設定で取得"
+        case .preparing:"準備中"
+        case .failed:"準備に失敗"
         case .unsupported:"このMacでは未対応"
         case .unknown:"未確認"
         }

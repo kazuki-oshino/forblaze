@@ -15,6 +15,7 @@ public struct RecognitionResult: Sendable {
 }
 @MainActor public protocol SpeechService: AnyObject {
     var resourceSnapshot:SpeechResourceSnapshot? {get}
+    var finalizationLimit:Duration {get}
     var onLevel: ((Float) -> Void)? { get set }
     var onProgress: ((Double) -> Void)? { get set }
     func start(session: SessionID) async throws -> AsyncThrowingStream<RecognitionResult, Error>
@@ -41,6 +42,7 @@ public extension SpeechService {
         try await start(session:session)
     }
     var resourceSnapshot:SpeechResourceSnapshot? {nil}
+    var finalizationLimit:Duration {.seconds(5)}
     var onLevel: ((Float) -> Void)? { get { nil } set {} }
     var onProgress: ((Double) -> Void)? { get { nil } set {} }
 }

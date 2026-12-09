@@ -1,6 +1,5 @@
 import ForblazeCore
 @MainActor public final class SessionCoordinator {
-    private static let finalizationLimit:Duration = .seconds(5)
     public private(set) var state = SessionState()
     public private(set) var preview = ""
     public private(set) var recognitionMetadata:[RecognitionMetadata]=[]
@@ -121,8 +120,9 @@ import ForblazeCore
                         if !Task.isCancelled { send(.failed(id, (error as? SessionFailure) ?? .recognition)) }
                     }
                 }
+                let limit=speech.finalizationLimit
                 deadlineTask = Task { [self] in
-                    do { try await clock.sleep(for: Self.finalizationLimit); try Task.checkCancellation(); send(.timeout(id)) }
+                    do { try await clock.sleep(for: limit); try Task.checkCancellation(); send(.timeout(id)) }
                     catch { /* 所有者による取消。 */ }
                 }
             case .cancel(let id):

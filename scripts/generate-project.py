@@ -32,7 +32,9 @@ for target in ('Forblaze', 'ForblazeTests'):
     builds=[obj(target+str(p), f'isa = PBXBuildFile; fileRef = {refs[str(p.relative_to(root))]};') for p in chosen]
     source=obj(target+'sources', f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = {arr(builds)}; runOnlyForDeploymentPostprocessing = 0;')
     dependencies=[]; frameworks=[]
-    for lib in ('ForblazeCore','ForblazeApplication','ForblazeMacOS'):
+    libraries=('ForblazeCore','ForblazeApplication','ForblazeMacOS')
+    if isapp: libraries+=('ForblazeCohere',)
+    for lib in libraries:
         dep=obj(target+lib, f'isa = XCSwiftPackageProductDependency; productName = {lib};')
         dependencies.append(dep); frameworks.append(obj(target+lib+'build', f'isa = PBXBuildFile; productRef = {dep};'))
     framework=obj(target+'frameworks', f'isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = {arr(frameworks)}; runOnlyForDeploymentPostprocessing = 0;')

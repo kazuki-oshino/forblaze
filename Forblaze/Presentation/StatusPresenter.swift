@@ -26,6 +26,7 @@ import ForblazeApplication
         add("状態を再確認",#selector(checkStatus),to:menu)
         let permissions=NSMenu()
         for (index,kind) in PermissionKind.allCases.enumerated() {
+            guard model.availability.requiredPermissions.contains(kind) else {continue}
             let labels=["入力監視","アクセシビリティ","マイク","音声認識"]
             let status=model.availability.permissions[kind] == .granted ? "許可済み" : "許可を確認"
             let entry=NSMenuItem(title:labels[index]+"："+status,action:#selector(permission(_:)),keyEquivalent:"")

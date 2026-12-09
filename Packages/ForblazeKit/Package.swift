@@ -3,11 +3,15 @@ import PackageDescription
 let package = Package(
     name: "ForblazeKit",
     platforms: [.macOS("26.0")],
-    products: ["ForblazeCore", "ForblazeApplication", "ForblazeMacOS"].map { .library(name: $0, targets: [$0]) },
+    products: ["ForblazeCore", "ForblazeApplication", "ForblazeMacOS", "ForblazeCohere"].map { .library(name: $0, targets: [$0]) },
+    dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", revision: "4f2da071b5c4d2fd948676163fb55a4a78e5de3c", traits: [])
+    ],
     targets: [
         .target(name: "ForblazeCore"),
         .target(name: "ForblazeApplication", dependencies: ["ForblazeCore"]),
         .target(name: "ForblazeMacOS", dependencies: ["ForblazeApplication", "ForblazeCore"]),
+        .target(name: "ForblazeCohere", dependencies: ["ForblazeApplication", .product(name: "FluidAudio", package: "FluidAudio")]),
         .target(name: "ForblazeTestSupport", path: "Tests/Support"),
         .testTarget(name: "ForblazeCoreTests", dependencies: ["ForblazeCore", "ForblazeTestSupport"]),
         .testTarget(name: "ForblazeApplicationTests", dependencies: ["ForblazeApplication", "ForblazeCore", "ForblazeTestSupport"]),

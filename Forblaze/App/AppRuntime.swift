@@ -3,13 +3,15 @@ import Foundation
 import ForblazeCore
 import ForblazeApplication
 import ForblazeMacOS
+import ForblazeCohere
 @MainActor private final class AvailabilityGate {var value=Availability()}
 /// 具体サービスを生成して接続する唯一の場所。
 @MainActor final class AppRuntime {
     private let eligibility=AvailabilityGate()
     let permissions=ApplePermissionService()
     let trigger=CGEventTriggerMonitor()
-    let speech:AppleSpeechService
+    let speech:DictationSpeechService
+    private let nanoModel=CohereNanoModel()
     let clock=MonotonicSessionClock()
     let focus:AXFocusService
     let dictionary=FileDictionaryStore()
@@ -31,7 +33,8 @@ import ForblazeMacOS
     private var quitTask:Task<Void,Never>?
     init() {
         focus=AXFocusService(diagnostics:diagnostics)
-        speech=AppleSpeechService(clock:clock,diagnostics:diagnostics)
+        let nanoModel=self.nanoModel
+        speech=DictationSpeechService(clock:clock,diagnostics:diagnostics,cohereTranscribe:{try await nanoModel.transcribe($0)})
         let store=UserDefaultsSettingsStore(defaults:UserDefaults.standard)
         let jev=JevConfiguration.load(developmentFile:Bundle.main.object(forInfoDictionaryKey:"ForblazeEnvironmentFile") as? String)
         input=LiveInputSession(focus:focus,dictionary:dictionary,sink:CGEventTextSink(focus:focus,clock:clock),clock:clock,punctuationService:jev.map {JevPunctuationService(configuration:$0,log:JevUsageLog())},clipboard:SystemClipboardWriter(),diagnostics:diagnostics)
@@ -57,17 +60,13 @@ import ForblazeMacOS
             self?.speech.setPreparationAvailable(false)
             self?.presenter.stopEffects();self?.interruptions.handle(event)
         }
-        system.onAvailability={ [weak self] value in
-            self?.eligibility.value=value;self?.model.availability=value;self?.settingsModel.availability=value
-            if !value.canStart {self?.speech.setPreparationAvailable(false)}
-        }
+        system.onAvailability={ [weak self] value in self?.publishAvailability(value) }
         loginItems.onChange={ [weak self] in
             guard let self else {return}
             self.settingsModel.updateLogin(status:self.loginItems.status,error:self.loginItems.error)
         }
         settingsModel.onLoginChanged={ [weak loginItems] in loginItems?.setEnabled($0) }
         settingsModel.updateLogin(status:loginItems.status,error:nil)
-        system.start()
         composition.onChange={ [weak self] in self?.settingsModel.synchronize();self?.presenter.refresh() }
         settings.onChange={ [weak self] in
             self?.settingsModel.synchronize()
@@ -75,8 +74,11 @@ import ForblazeMacOS
             self?.speech.prewarmEnabled=self?.settings.current?.prewarmRecognition ?? false
             self?.speech.bufferSize=self?.settings.current?.speechBufferSize ?? .standard
             self?.model.forblazeMode=self?.settings.current?.forblazeMode ?? false
+            self?.applySpeechEngine()
             self?.presenter.refresh()
         }
+        nanoModel.onChange={ [weak self] in self?.nanoModelChanged() }
+        settingsModel.onDownloadNano={ [weak nanoModel] in nanoModel?.download() }
         speech.onLevel={ [weak model] in model?.level=$0 }
         speech.onProgress={ [weak model] in model?.modelProgress=$0 }
         composition.onSoundCue={ [weak sounds] cue,completion in
@@ -89,7 +91,35 @@ import ForblazeMacOS
         presenter.onRefresh={ [weak self] in self?.refresh() }
         presenter.onPermission={ [weak self] in self?.refresh(request:$0) }
         presenter.onQuit={ [weak self] in self?.quit() }
+        applySpeechEngine()
+        system.start()
         refresh()
+    }
+    private func applySpeechEngine() {
+        let engine=settings.current?.speechEngine ?? .apple
+        guard permissions.speechEngine != engine else {return}
+        speech.selectEngine(engine)
+        permissions.speechEngine=engine
+        var availability=eligibility.value
+        availability.speechEngine=engine
+        availability.model=engine == .apple ? .unknown : nanoModel.status
+        publishAvailability(availability)
+        if engine == .cohereNano {nanoModel.prepareIfInstalled()}
+        refresh()
+    }
+    private func nanoModelChanged() {
+        permissions.cohereModelStatus=nanoModel.status
+        guard permissions.speechEngine == .cohereNano else {return}
+        var availability=eligibility.value
+        availability.model=nanoModel.status
+        publishAvailability(availability)
+        presenter.refresh()
+        if nanoModel.status == .installed || nanoModel.status == .failed {refresh()}
+    }
+    private func publishAvailability(_ availability:Availability) {
+        guard availability.speechEngine == permissions.speechEngine else {return}
+        eligibility.value=availability;model.availability=availability;settingsModel.availability=availability
+        if !availability.canStart {speech.setPreparationAvailable(false)}
     }
     func refresh(request:PermissionKind?=nil,recovering:Bool=false) {
         let previous=refreshTask
@@ -98,12 +128,14 @@ import ForblazeMacOS
             await previous?.value
             guard !Task.isCancelled else {return}
             if recovering {await session.awaitCleanup();trigger.stop();trigger.resetKeys()}
-            if let request {await session.shutdown();_=await permissions.request(request)}
+            if let request,eligibility.value.requiredPermissions.contains(request) {
+                await session.shutdown();_=await permissions.request(request)
+            }
             do {try trigger.start();permissions.eventTap = .available}
             catch {permissions.eventTap = .failed}
             let availability=await permissions.snapshot()
             guard !Task.isCancelled else {return}
-            eligibility.value=availability;model.availability=availability;settingsModel.availability=availability
+            publishAvailability(availability)
             speech.setPreparationAvailable(availability.canStart)
             if availability.canStart,!settings.capturing,settings.error != .restore {settings.restoreAtStartup()}
             presenter.refresh()
@@ -131,7 +163,8 @@ import ForblazeMacOS
             settingsTask?.cancel();await settingsTask?.value
             refreshTask?.cancel();await refreshTask?.value
             await session.shutdown();composition.restoreOutputVolume()
-            await speech.closePreparation();trigger.stop();await diagnostics.close();NSApplication.shared.reply(toApplicationShouldTerminate:true)
+            await speech.closePreparation();await nanoModel.close()
+            trigger.stop();await diagnostics.close();NSApplication.shared.reply(toApplicationShouldTerminate:true)
         }
     }
 }
