@@ -42,7 +42,7 @@ import ForblazeApplication
         @unknown default: speech = .unknown
         }
         let model: ModelStatus
-        if engine == .cohereNano {model=cohereModelStatus}
+        if engine != .apple {model=cohereModelStatus}
         else {
             switch await AssetInventory.status(forModules: [Self.module(farField:true)]) {
             case .unsupported: model = .unsupported

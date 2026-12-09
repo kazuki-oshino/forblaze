@@ -10,6 +10,13 @@ struct AvailabilityTests {
         }
         #expect(!Availability(permissions:granted,model:.installed,eventTap:.available).canStart)
     }
+    @Test func fullNeedsTheLocalModelAndApplePreviewPermission() {
+        var granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map {($0,PermissionStatus.granted)})
+        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:.cohereFull).canStart)
+        #expect(Availability(permissions:granted,model:.missing,eventTap:.available,speechEngine:.cohereFull).blockers == ["model"])
+        granted[.speech] = .denied
+        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:.cohereFull).blockers == ["speech"])
+    }
     @Test func independentStatesAndModelPreparation() {
         let granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map{($0,PermissionStatus.granted)})
         #expect(!Availability().canStart)

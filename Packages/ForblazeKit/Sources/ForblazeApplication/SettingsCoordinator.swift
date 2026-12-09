@@ -1,5 +1,9 @@
 import ForblazeCore
-public enum SpeechEngine: String, Codable, CaseIterable, Sendable {case apple, cohereNano}
+public enum SpeechEngine: String, Codable, CaseIterable, Sendable {
+    case apple, cohereNano, cohereFull
+
+    public var usesAppleSpeech:Bool {self != .cohereNano}
+}
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var binding: TriggerBinding

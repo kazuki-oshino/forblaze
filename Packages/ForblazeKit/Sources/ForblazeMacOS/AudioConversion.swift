@@ -26,6 +26,15 @@ struct AudioFormatDescription: Sendable {
 /// converterとPCMバッファをこのactorだけで生成・所有する。
 /// callbackの借用バッファはコピーしたFloat値として受け取る。
 actor AudioConversion {
+    static let cohereSampleRate=16_000
+    static let cohereMaximumSamples=cohereSampleRate*60*10
+
+    static func cohereRecording() throws -> AudioConversion {
+        guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:Double(cohereSampleRate),channels:1,interleaved:false)
+        else {throw SessionFailure.audioDevice}
+        return try AudioConversion(target:AudioFormatDescription(format))
+    }
+
     private let output: AVAudioFormat
     private var converter: AVAudioConverter?
     private var inputRate: Double?

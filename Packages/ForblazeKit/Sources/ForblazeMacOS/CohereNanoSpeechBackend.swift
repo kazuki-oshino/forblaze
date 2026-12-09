@@ -3,8 +3,8 @@ import ForblazeApplication
 import ForblazeCore
 
 @MainActor final class CohereNanoSpeechBackend: SpeechBackend {
-    static let sampleRate=16_000
-    private static let maximumSamples=sampleRate*60*10
+    static let sampleRate=AudioConversion.cohereSampleRate
+    private static let maximumSamples=AudioConversion.cohereMaximumSamples
     private static let firstPreviewSamples=sampleRate*12/10
     private static let previewIntervalSamples=sampleRate*8/10
     private static let previewWindowSamples=sampleRate*12
@@ -43,9 +43,7 @@ import ForblazeCore
     }
 
     func prepare(session:SessionID,farField:Bool,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error> {
-        guard let format=AVAudioFormat(commonFormat:.pcmFormatFloat32,sampleRate:Double(Self.sampleRate),channels:1,interleaved:false)
-        else {throw SessionFailure.audioDevice}
-        let worker=try AudioConversion(target:AudioFormatDescription(format))
+        let worker=try AudioConversion.cohereRecording()
         let input=AsyncThrowingStream<AudioSamples,Error>.makeStream(bufferingPolicy:.bufferingOldest(32))
         let result=AsyncThrowingStream<RecognitionResult,Error>.makeStream(bufferingPolicy:.bufferingNewest(1))
         rawPeak.reset()

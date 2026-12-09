@@ -57,12 +57,13 @@ import ForblazeApplication
     }
     var punctuationAvailable=true
     var availability=Availability()
+    var downloadProgress:Double?
     private(set) var metadataSummary=""
     private(set) var observationSummary=""
     private let observations:()->[SpeechObservation]
     var onPermission:((PermissionKind)->Void)?
     var onRefresh:(()->Void)?
-    var onDownloadNano:(()->Void)?
+    var onDownloadModel:(()->Void)?
     var onLoginChanged:((Bool)->Void)?
     private(set) var launchAtLogin=false
     private(set) var loginMessage:String?

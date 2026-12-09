@@ -2,16 +2,25 @@ import FluidAudio
 import ForblazeApplication
 import Foundation
 
-@MainActor public final class CohereNanoModel {
+public typealias CohereNanoModel = CohereModel
+
+@MainActor public final class CohereModel {
+    public enum Variant:Sendable {case nano, full}
     public private(set) var status:ModelStatus = .missing {
         didSet {if status != oldValue {onChange?()}}
     }
     public var onChange:(()->Void)?
-    private let assets=CohereNanoAssets()
-    private let recognizer=CohereNanoRecognizer()
+    public private(set) var downloadProgress:Double? {
+        didSet {if downloadProgress != oldValue {onChange?()}}
+    }
+    private let assets:CohereModelAssets
+    private let recognizer:CohereRecognizer
     private var task:Task<Void,Never>?
 
-    public init() {}
+    public init(_ variant:Variant = .nano) {
+        assets=CohereModelAssets(variant)
+        recognizer=CohereRecognizer(variant:variant)
+    }
 
     public func prepareIfInstalled() {
         guard status == .missing,assets.installed else {return}
@@ -27,9 +36,15 @@ import Foundation
         guard task==nil else {return}
         status=downloading ? .downloading : .preparing
         task=Task {
-            defer {task=nil}
+            defer {task=nil;downloadProgress=nil}
             do {
-                if downloading {try await assets.download();try Task.checkCancellation();status = .preparing}
+                if downloading {
+                    try await assets.download { [weak self] value in
+                        await self?.updateDownloadProgress(value)
+                    }
+                    try Task.checkCancellation()
+                    status = .preparing
+                }
                 try await recognizer.load(from:assets.directory)
                 try Task.checkCancellation()
                 status = .installed
@@ -37,6 +52,8 @@ import Foundation
             catch {status = .failed}
         }
     }
+
+    private func updateDownloadProgress(_ value:Double) {downloadProgress=value}
 
     public func transcribe(_ samples:[Float]) async throws -> String {
         try await recognizer.transcribe(samples)
@@ -48,14 +65,16 @@ import Foundation
     }
 }
 
-private actor CohereNanoRecognizer {
+private actor CohereRecognizer {
+    let variant:CohereModel.Variant
+    init(variant:CohereModel.Variant) {self.variant=variant}
     private let pipeline=CoherePipeline()
     private var models:CoherePipeline.LoadedModels?
 
     func load(from directory:URL) async throws {
         models=try await CoherePipeline.loadModels(
             encoderDir:directory,decoderDir:directory,vocabDir:directory,
-            model:.transcribe2Nano,wordTimestamps:false)
+            model:variant == .full ? .transcribe2 : .transcribe2Nano,wordTimestamps:false)
     }
 
     func transcribe(_ samples:[Float]) async throws -> String {

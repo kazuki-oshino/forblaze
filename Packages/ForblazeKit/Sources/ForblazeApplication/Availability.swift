@@ -11,7 +11,7 @@ public struct Availability: Equatable, Sendable {
         self.permissions=permissions;self.model=model;self.eventTap=eventTap;self.speechEngine=speechEngine
     }
     public var requiredPermissions:[PermissionKind] {
-        PermissionKind.allCases.filter {speechEngine == .apple || $0 != .speech}
+        PermissionKind.allCases.filter {speechEngine.usesAppleSpeech || $0 != .speech}
     }
     public var canStart: Bool { blockers.isEmpty }
     public var blockers: [String] {

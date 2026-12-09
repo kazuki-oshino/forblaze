@@ -29,22 +29,34 @@ public typealias AppleSpeechService = DictationSpeechService
     public var onProgress: ((Double) -> Void)?
     private let apple: any SpeechBackend
     private let nano: (any SpeechBackend)?
+    private let full: (any SpeechBackend)?
     private var activeBackend: (any SpeechBackend)?
     public private(set) var engine: SpeechEngine = .apple
     private var backend: any SpeechBackend {activeBackend ?? selectedBackend}
-    private var selectedBackend: any SpeechBackend {engine == .cohereNano ? nano ?? apple : apple}
+    private var selectedBackend: any SpeechBackend {backend(for:engine) ?? apple}
     private var session: SessionID?
     public convenience init(clock:any SessionClock=MonotonicSessionClock(),diagnostics:DiagnosticRecorder?=nil) {
         self.init(backend:NativeSpeechBackend(clock:clock,diagnostics:diagnostics))
     }
-    public convenience init(clock:any SessionClock,diagnostics:DiagnosticRecorder?,cohereTranscribe:@escaping @Sendable ([Float]) async throws -> String) {
+    public convenience init(clock:any SessionClock,diagnostics:DiagnosticRecorder?,
+                            cohereTranscribe:@escaping @Sendable ([Float]) async throws -> String,
+                            cohereFullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil) {
         self.init(backend:NativeSpeechBackend(clock:clock,diagnostics:diagnostics),
-                  nano:CohereNanoSpeechBackend(clock:clock,transcribe:cohereTranscribe))
+                  nano:CohereNanoSpeechBackend(clock:clock,transcribe:cohereTranscribe),
+                  full:cohereFullTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)})
     }
-    init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil) {
-        apple=backend;self.nano=nano
+    init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil,full:(any SpeechBackend)?=nil) {
+        apple=backend;self.nano=nano;self.full=full
         connect(backend)
         if let nano {connect(nano)}
+        if let full {connect(full)}
+    }
+    private func backend(for engine:SpeechEngine) -> (any SpeechBackend)? {
+        switch engine {
+        case .apple:apple
+        case .cohereNano:nano
+        case .cohereFull:full
+        }
     }
     private func connect(_ backend:any SpeechBackend) {
         backend.onObservation={ [weak self] observation in
@@ -56,8 +68,8 @@ public typealias AppleSpeechService = DictationSpeechService
         backend.onProgress={ [weak self] in self?.onProgress?($0) }
     }
     public func selectEngine(_ engine:SpeechEngine) {
-        guard session==nil,engine != self.engine,engine == .apple || nano != nil else {return}
-        apple.maintainPreparation(enabled:false,farField:farField)
+        guard session==nil,engine != self.engine,backend(for:engine) != nil else {return}
+        selectedBackend.maintainPreparation(enabled:false,farField:farField)
         self.engine=engine
         observations=[]
         maintainPreparation()
@@ -93,9 +105,13 @@ public typealias AppleSpeechService = DictationSpeechService
             if !preparationAvailable || !prewarmEnabled {backend.maintainPreparation(enabled:false,farField:farField)}
             return
         }
-        apple.maintainPreparation(enabled:engine == .apple && preparationAvailable && prewarmEnabled,farField:farField)
+        selectedBackend.maintainPreparation(enabled:engine.usesAppleSpeech && preparationAvailable && prewarmEnabled,farField:farField)
     }
-    public func closePreparation() async {preparationAvailable=false;await apple.closePreparation()}
+    public func closePreparation() async {
+        preparationAvailable=false
+        await apple.closePreparation()
+        await full?.closePreparation()
+    }
 }
 
 extension SpeechBackend {

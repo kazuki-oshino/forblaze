@@ -11,16 +11,17 @@ import ForblazeCore
                     Picker("使用するモデル",selection:$model.speechEngine) {
                         Text("Apple").tag(SpeechEngine.apple)
                         Text("Cohere Transcribe 2 Nano").tag(SpeechEngine.cohereNano)
+                        Text("Cohere Transcribe 2（通常版）").tag(SpeechEngine.cohereFull)
                     }.labelsHidden().accessibilityIdentifier("speechEngine").disabled(!model.canEditOptions)
                 }
-                if model.speechEngine == .cohereNano {
+                if model.speechEngine != .apple {
                     Divider().padding(.horizontal,18)
-                    SettingsRow(title:"Nanoの準備",detail:nanoDetail) {
+                    SettingsRow(title:"モデルの準備",detail:preparationDetail) {
                         if model.availability.model == .missing || model.availability.model == .failed {
-                            Button(model.availability.model == .failed ? "再試行":"ダウンロード") {model.onDownloadNano?()}
-                                .buttonStyle(SettingsActionStyle()).accessibilityIdentifier("downloadNano")
+                            Button(model.availability.model == .failed ? "再試行":"ダウンロード") {model.onDownloadModel?()}
+                                .buttonStyle(SettingsActionStyle()).accessibilityIdentifier("downloadSpeechModel")
                         } else if model.availability.model == .preparing || model.availability.model == .downloading {
-                            ProgressView().controlSize(.small).accessibilityLabel(nanoDetail)
+                            ProgressView().controlSize(.small).accessibilityLabel(preparationDetail)
                         }
                     }
                 }
@@ -81,17 +82,21 @@ import ForblazeCore
         SettingsNote(text:"変更は自動で保存され、次の音声入力から使われます。",symbol:"checkmark.circle")
     }
     private var engineDetail:String {
-        model.speechEngine == .apple
-            ? "話している途中から文字を入力します。"
-            : "録音を止めると、このMacで日本語を認識して入力します。"
+        switch model.speechEngine {
+        case .apple:"話している途中から文字を入力します。"
+        case .cohereNano:"録音中も停止後も、NanoがこのMacで日本語を認識します。"
+        case .cohereFull:"録音中はAppleで仮表示し、停止後は通常版が録音全体をこのMacで認識します。"
+        }
     }
-    private var nanoDetail:String {
+    private var preparationDetail:String {
         switch model.availability.model {
         case .installed:"準備完了"
-        case .downloading:"モデルをダウンロードしています。"
+        case .downloading:
+            if let progress=model.downloadProgress {"ダウンロード中 \(progress.formatted(.percent.precision(.fractionLength(0))))"}
+            else {"モデルをダウンロードしています。"}
         case .preparing:"認識の準備をしています。初回は時間がかかる場合があります。"
         case .failed:"モデルを準備できませんでした。"
-        default:"約530 MBのモデルを初回に取得します。"
+        default:model.speechEngine == .cohereFull ? "約4.26 GBのモデルを初回に取得します。" : "約530 MBのモデルを初回に取得します。"
         }
     }
 }

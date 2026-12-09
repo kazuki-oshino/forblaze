@@ -23,6 +23,27 @@ import ForblazeApplication
     func cancel() async {calls.append("cancel");stream.continuation.finish();resourceSnapshot = .init()}
 }
 @MainActor struct AppleSpeechTests {
+    @Test func hybridKeepsEveryAppleSegmentEditableForTheFullResult() throws {
+        let session=SessionID(),first=SegmentID(),second=SegmentID(),edit=SegmentID()
+        var preview=ApplePreviewTranscript(segment:edit)
+        let raw:[RecognitionResult]=[
+            .init(session:session,segment:first,range:.init(0,1),text:"最初。",isFinal:true),
+            .init(session:session,segment:second,range:.init(1,2),text:"続きを表示。",isFinal:false),
+            .init(session:session,segment:second,range:.init(1,3),text:"続きです。",isFinal:true)
+        ]
+        let received=raw.compactMap {preview.append($0)}
+        #expect(received.map(\.text)==["最初。","最初。続きを表示。","最初。続きです。"])
+        #expect(received.allSatisfy {$0.segment==edit && !$0.isFinal && $0.range.start==0})
+        var planner=InjectionPlanner()
+        for result in received {
+            let value=SegmentText(id:result.segment,range:result.range,text:result.text,isFinal:result.isFinal)
+            let patch=try #require(planner.plan(value))
+            planner.acknowledge(value,deleted:patch.deleteCount,inserted:patch.insertion,completed:true)
+        }
+        let final=SegmentText(id:edit,range:.init(0,4),text:"全文の確定です。",isFinal:true)
+        #expect(planner.plan(final)==TextEdit(deleteCount:8,insertion:"全文の確定です。"))
+    }
+
     @Test func bufferSizeIsFixedBeforeAsynchronousPreparationAndWarmupRequiresOptIn() async throws {
         let backend=FakeSpeechBackend(),service=AppleSpeechService(backend:backend),gate=ControlledGate<Bool>()
         service.setPreparationAvailable(true)

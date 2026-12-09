@@ -12,6 +12,7 @@ import ForblazeCohere
     let trigger=CGEventTriggerMonitor()
     let speech:DictationSpeechService
     private let nanoModel=CohereNanoModel()
+    private let fullModel=CohereModel(.full)
     let clock=MonotonicSessionClock()
     let focus:AXFocusService
     let dictionary=FileDictionaryStore()
@@ -33,8 +34,10 @@ import ForblazeCohere
     private var quitTask:Task<Void,Never>?
     init() {
         focus=AXFocusService(diagnostics:diagnostics)
-        let nanoModel=self.nanoModel
-        speech=DictationSpeechService(clock:clock,diagnostics:diagnostics,cohereTranscribe:{try await nanoModel.transcribe($0)})
+        let nanoModel=self.nanoModel,fullModel=self.fullModel
+        speech=DictationSpeechService(clock:clock,diagnostics:diagnostics,
+                                     cohereTranscribe:{try await nanoModel.transcribe($0)},
+                                     cohereFullTranscribe:{try await fullModel.transcribe($0)})
         let store=UserDefaultsSettingsStore(defaults:UserDefaults.standard)
         let jev=JevConfiguration.load(developmentFile:Bundle.main.object(forInfoDictionaryKey:"ForblazeEnvironmentFile") as? String)
         input=LiveInputSession(focus:focus,dictionary:dictionary,sink:CGEventTextSink(focus:focus,clock:clock),clock:clock,punctuationService:jev.map {JevPunctuationService(configuration:$0,log:JevUsageLog())},clipboard:SystemClipboardWriter(),diagnostics:diagnostics)
@@ -77,8 +80,9 @@ import ForblazeCohere
             self?.applySpeechEngine()
             self?.presenter.refresh()
         }
-        nanoModel.onChange={ [weak self] in self?.nanoModelChanged() }
-        settingsModel.onDownloadNano={ [weak nanoModel] in nanoModel?.download() }
+        nanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereNano) }
+        fullModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereFull) }
+        settingsModel.onDownloadModel={ [weak self] in self?.selectedCohereModel?.download() }
         speech.onLevel={ [weak model] in model?.level=$0 }
         speech.onProgress={ [weak model] in model?.modelProgress=$0 }
         composition.onSoundCue={ [weak sounds] cue,completion in
@@ -95,26 +99,38 @@ import ForblazeCohere
         system.start()
         refresh()
     }
+    private var selectedCohereModel:CohereModel? {
+        switch permissions.speechEngine {
+        case .apple:nil
+        case .cohereNano:nanoModel
+        case .cohereFull:fullModel
+        }
+    }
     private func applySpeechEngine() {
         let engine=settings.current?.speechEngine ?? .apple
         guard permissions.speechEngine != engine else {return}
         speech.selectEngine(engine)
         permissions.speechEngine=engine
+        let cohereModel=selectedCohereModel
+        permissions.cohereModelStatus=cohereModel?.status ?? .missing
+        settingsModel.downloadProgress=cohereModel?.downloadProgress
         var availability=eligibility.value
         availability.speechEngine=engine
-        availability.model=engine == .apple ? .unknown : nanoModel.status
+        availability.model=cohereModel?.status ?? .unknown
         publishAvailability(availability)
-        if engine == .cohereNano {nanoModel.prepareIfInstalled()}
+        cohereModel?.prepareIfInstalled()
         refresh()
     }
-    private func nanoModelChanged() {
-        permissions.cohereModelStatus=nanoModel.status
-        guard permissions.speechEngine == .cohereNano else {return}
+    private func cohereModelChanged(_ engine:SpeechEngine) {
+        guard permissions.speechEngine==engine,let cohereModel=selectedCohereModel else {return}
+        settingsModel.downloadProgress=cohereModel.downloadProgress
+        guard permissions.cohereModelStatus != cohereModel.status else {return}
+        permissions.cohereModelStatus=cohereModel.status
         var availability=eligibility.value
-        availability.model=nanoModel.status
+        availability.model=cohereModel.status
         publishAvailability(availability)
         presenter.refresh()
-        if nanoModel.status == .installed || nanoModel.status == .failed {refresh()}
+        if cohereModel.status == .installed || cohereModel.status == .failed {refresh()}
     }
     private func publishAvailability(_ availability:Availability) {
         guard availability.speechEngine == permissions.speechEngine else {return}
@@ -163,7 +179,7 @@ import ForblazeCohere
             settingsTask?.cancel();await settingsTask?.value
             refreshTask?.cancel();await refreshTask?.value
             await session.shutdown();composition.restoreOutputVolume()
-            await speech.closePreparation();await nanoModel.close()
+            await speech.closePreparation();await nanoModel.close();await fullModel.close()
             trigger.stop();await diagnostics.close();NSApplication.shared.reply(toApplicationShouldTerminate:true)
         }
     }
