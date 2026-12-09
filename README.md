@@ -48,9 +48,10 @@ just run
 | Apple | Appleで入力欄に仮表示 | Appleで確定 | macOSが日本語モデルを必要に応じて取得 |
 | [Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) | Nanoで入力欄に仮表示 | Nanoが録音全体を認識して差し替え | 約530 MB |
 | [Cohere Transcribe 2（通常版）](https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml) | Appleで入力欄に仮表示 | 通常版が録音全体を認識して差し替え | 約4.26 GB |
+| [Cohere Transcribe 2（speech.cpp）](https://github.com/nyosegawa/speech.cpp) | Appleで入力欄に仮表示 | 通常版のQ8_0量子化モデルをspeech.cppで実行して差し替え | 約2.29 GB |
 
 Cohereを初めて使うときは、使いたいモデルを選び「ダウンロード」を押す。「準備完了」になれば、音声認識はこのMacで完結する。
-Appleと通常版では、macOSの音声認識の許可が必要。日本語モデルが未導入の場合は録音開始時にmacOSが取得する。
+Apple・通常版・speech.cpp版では、macOSの音声認識の許可が必要。日本語モデルが未導入の場合は録音開始時にmacOSが取得する。
 Cohereを選んだときは録音が10分の上限に達すると中断する。個人辞書の置換はどのモデルでも使える。
 
 ## 句読点補正
@@ -68,6 +69,7 @@ TYPESAFE_API_KEY=自分のAPIキー
 ## 開発
 
 `just check`でテストと構成を確認し、`just build`でビルドする。
+初回ビルド時に、GitHubから固定バージョンのspeech.cppを取得してアプリに同梱する。
 ほかのコマンドは`just --list`で確認できる。
 
 ## ライセンス

@@ -5,7 +5,7 @@ import Foundation
 public typealias CohereNanoModel = CohereModel
 
 @MainActor public final class CohereModel {
-    public enum Variant:Sendable {case nano, full}
+    public enum Variant:Sendable {case nano, full, speechCPP}
     public private(set) var status:ModelStatus = .missing {
         didSet {if status != oldValue {onChange?()}}
     }
@@ -14,12 +14,18 @@ public typealias CohereNanoModel = CohereModel
         didSet {if downloadProgress != oldValue {onChange?()}}
     }
     private let assets:CohereModelAssets
-    private let recognizer:CohereRecognizer
+    private let recognizer:any CohereTranscribing
     private var task:Task<Void,Never>?
 
-    public init(_ variant:Variant = .nano) {
+    public init(_ variant:Variant = .nano, speechCPPExecutable:URL? = nil) {
         assets=CohereModelAssets(variant)
-        recognizer=CohereRecognizer(variant:variant)
+        switch variant {
+        case .nano, .full:
+            recognizer=CohereRecognizer(variant:variant)
+        case .speechCPP:
+            let executable=speechCPPExecutable ?? Bundle.main.url(forAuxiliaryExecutable:"speech")
+            recognizer=SpeechCPPRecognizer(executable:executable)
+        }
     }
 
     public func prepareIfInstalled() {
@@ -62,10 +68,17 @@ public typealias CohereNanoModel = CohereModel
     public func close() async {
         task?.cancel()
         await task?.value
+        await recognizer.close()
     }
 }
 
-private actor CohereRecognizer {
+protocol CohereTranscribing: Sendable {
+    func load(from directory: URL) async throws
+    func transcribe(_ samples: [Float]) async throws -> String
+    func close() async
+}
+
+private actor CohereRecognizer: CohereTranscribing {
     let variant:CohereModel.Variant
     init(variant:CohereModel.Variant) {self.variant=variant}
     private let pipeline=CoherePipeline()
@@ -85,4 +98,6 @@ private actor CohereRecognizer {
         guard result.cappedWindows==0 else {throw CocoaError(.fileReadCorruptFile)}
         return result.text.trimmingCharacters(in:.whitespacesAndNewlines)
     }
+
+    func close() {models=nil}
 }

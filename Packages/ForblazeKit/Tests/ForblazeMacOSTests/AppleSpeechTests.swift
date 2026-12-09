@@ -23,6 +23,17 @@ import ForblazeApplication
     func cancel() async {calls.append("cancel");stream.continuation.finish();resourceSnapshot = .init()}
 }
 @MainActor struct AppleSpeechTests {
+    @Test func speechCPPSelectionUsesItsOwnBackend() async throws {
+        let apple=FakeSpeechBackend(),full=FakeSpeechBackend(),speechCPP=FakeSpeechBackend()
+        let service=AppleSpeechService(backend:apple,full:full,speechCPP:speechCPP)
+        service.selectEngine(.cohereSpeechCPP)
+        _=try await service.start(session:SessionID())
+        service.closeInput();await service.stopAudio();try await service.finalize()
+        #expect(speechCPP.calls==["prepare","capture","close","release","finalize"])
+        #expect(apple.calls.isEmpty && full.calls.isEmpty)
+        try await service.cancel()
+    }
+
     @Test func hybridKeepsEveryAppleSegmentEditableForTheFullResult() throws {
         let session=SessionID(),first=SegmentID(),second=SegmentID(),edit=SegmentID()
         var preview=ApplePreviewTranscript(segment:edit)

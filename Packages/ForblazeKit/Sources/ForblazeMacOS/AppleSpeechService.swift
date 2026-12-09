@@ -30,6 +30,7 @@ public typealias AppleSpeechService = DictationSpeechService
     private let apple: any SpeechBackend
     private let nano: (any SpeechBackend)?
     private let full: (any SpeechBackend)?
+    private let speechCPP: (any SpeechBackend)?
     private var activeBackend: (any SpeechBackend)?
     public private(set) var engine: SpeechEngine = .apple
     private var backend: any SpeechBackend {activeBackend ?? selectedBackend}
@@ -40,22 +41,26 @@ public typealias AppleSpeechService = DictationSpeechService
     }
     public convenience init(clock:any SessionClock,diagnostics:DiagnosticRecorder?,
                             cohereTranscribe:@escaping @Sendable ([Float]) async throws -> String,
-                            cohereFullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil) {
+                            cohereFullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil,
+                            cohereSpeechCPPTranscribe:(@Sendable ([Float]) async throws -> String)?=nil) {
         self.init(backend:NativeSpeechBackend(clock:clock,diagnostics:diagnostics),
                   nano:CohereNanoSpeechBackend(clock:clock,transcribe:cohereTranscribe),
-                  full:cohereFullTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)})
+                  full:cohereFullTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)},
+                  speechCPP:cohereSpeechCPPTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)})
     }
-    init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil,full:(any SpeechBackend)?=nil) {
-        apple=backend;self.nano=nano;self.full=full
+    init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil,full:(any SpeechBackend)?=nil,speechCPP:(any SpeechBackend)?=nil) {
+        apple=backend;self.nano=nano;self.full=full;self.speechCPP=speechCPP
         connect(backend)
         if let nano {connect(nano)}
         if let full {connect(full)}
+        if let speechCPP {connect(speechCPP)}
     }
     private func backend(for engine:SpeechEngine) -> (any SpeechBackend)? {
         switch engine {
         case .apple:apple
         case .cohereNano:nano
         case .cohereFull:full
+        case .cohereSpeechCPP:speechCPP
         }
     }
     private func connect(_ backend:any SpeechBackend) {
@@ -111,6 +116,7 @@ public typealias AppleSpeechService = DictationSpeechService
         preparationAvailable=false
         await apple.closePreparation()
         await full?.closePreparation()
+        await speechCPP?.closePreparation()
     }
 }
 

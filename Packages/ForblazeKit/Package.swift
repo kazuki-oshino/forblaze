@@ -15,5 +15,6 @@ let package = Package(
         .target(name: "ForblazeTestSupport", path: "Tests/Support"),
         .testTarget(name: "ForblazeCoreTests", dependencies: ["ForblazeCore", "ForblazeTestSupport"]),
         .testTarget(name: "ForblazeApplicationTests", dependencies: ["ForblazeApplication", "ForblazeCore", "ForblazeTestSupport"]),
+        .testTarget(name: "ForblazeCohereTests", dependencies: ["ForblazeCohere"]),
         .testTarget(name: "ForblazeMacOSTests", dependencies: ["ForblazeMacOS", "ForblazeApplication", "ForblazeCore", "ForblazeTestSupport"])
     ], swiftLanguageModes: [.v6])

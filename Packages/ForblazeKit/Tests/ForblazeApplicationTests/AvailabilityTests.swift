@@ -10,12 +10,13 @@ struct AvailabilityTests {
         }
         #expect(!Availability(permissions:granted,model:.installed,eventTap:.available).canStart)
     }
-    @Test func fullNeedsTheLocalModelAndApplePreviewPermission() {
+    @Test(arguments:[SpeechEngine.cohereFull,.cohereSpeechCPP])
+    func hybridNeedsTheLocalModelAndApplePreviewPermission(engine:SpeechEngine) {
         var granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map {($0,PermissionStatus.granted)})
-        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:.cohereFull).canStart)
-        #expect(Availability(permissions:granted,model:.missing,eventTap:.available,speechEngine:.cohereFull).blockers == ["model"])
+        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:engine).canStart)
+        #expect(Availability(permissions:granted,model:.missing,eventTap:.available,speechEngine:engine).blockers == ["model"])
         granted[.speech] = .denied
-        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:.cohereFull).blockers == ["speech"])
+        #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:engine).blockers == ["speech"])
     }
     @Test func independentStatesAndModelPreparation() {
         let granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map{($0,PermissionStatus.granted)})

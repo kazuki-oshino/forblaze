@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 
 struct CohereModelAssets: Sendable {
+    static let speechCPPFilename = "cohere-transcribe-2.1B-v2.0-Q8_0.gguf"
     private struct ModelFile: Sendable {
         let path:String
         let size:Int
@@ -50,15 +51,19 @@ struct CohereModelAssets: Sendable {
         let name:String
         switch variant {
         case .nano:
-            subpath="cohere-transcribe-2.0-nano-coreml/resolve/98f452ae43451bd13c66d9a9ef697f439c5e8a61/q8/"
+            subpath="FluidInference/cohere-transcribe-2.0-nano-coreml/resolve/98f452ae43451bd13c66d9a9ef697f439c5e8a61/q8/"
             name="CohereNano-v3-v4"
             files=Self.nanoFiles
         case .full:
-            subpath="cohere-transcribe-2.0-coreml/resolve/ac0591f6573091690500983ac4645e098f51cecc/f16/"
+            subpath="FluidInference/cohere-transcribe-2.0-coreml/resolve/ac0591f6573091690500983ac4645e098f51cecc/f16/"
             name="CohereFull-v3-v4"
             files=Self.fullFiles
+        case .speechCPP:
+            subpath="sakasegawa/cohere-transcribe-2.0-GGUF/resolve/2216e3e003943341daeebb0bdcd82cf9f749c188/"
+            name="CohereSpeechCPP-v0.15.0-Q8"
+            files=[.init(Self.speechCPPFilename,2_294_619_296,"1c4cd29d85424305b0f9b0b16b730a153e36fd0dd80f1e66a0f2f120c31caf7a")]
         }
-        remote=URL(string:"https://huggingface.co/FluidInference/"+subpath)!
+        remote=URL(string:"https://huggingface.co/"+subpath)!
         directory=FileManager.default.homeDirectoryForCurrentUser
             .appending(path:"Library/Application Support/forblaze/Models/"+name,directoryHint:.isDirectory)
     }

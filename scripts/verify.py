@@ -6,7 +6,7 @@ import sys
 ROOT=Path(__file__).resolve().parent.parent
 class VerificationError(RuntimeError): pass
 def test_command(suite,filter=''):
-    names={'core':'ForblazeCoreTests','application':'ForblazeApplicationTests','macos':'ForblazeMacOSTests'}
+    names={'core':'ForblazeCoreTests','application':'ForblazeApplicationTests','macos':'ForblazeMacOSTests','cohere':'ForblazeCohereTests'}
     if suite in names:
         return ['swift','test','--package-path',str(ROOT/'Packages/ForblazeKit'),'--filter',names[suite]+(r'\.'+filter if filter else '')]
     if suite=='app':

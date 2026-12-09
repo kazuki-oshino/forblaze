@@ -12,6 +12,7 @@ import ForblazeCore
                         Text("Apple").tag(SpeechEngine.apple)
                         Text("Cohere Transcribe 2 Nano").tag(SpeechEngine.cohereNano)
                         Text("Cohere Transcribe 2（通常版）").tag(SpeechEngine.cohereFull)
+                        Text("Cohere Transcribe 2（speech.cpp）").tag(SpeechEngine.cohereSpeechCPP)
                     }.labelsHidden().accessibilityIdentifier("speechEngine").disabled(!model.canEditOptions)
                 }
                 if model.speechEngine != .apple {
@@ -86,6 +87,7 @@ import ForblazeCore
         case .apple:"話している途中から文字を入力します。"
         case .cohereNano:"録音中も停止後も、NanoがこのMacで日本語を認識します。"
         case .cohereFull:"録音中はAppleで仮表示し、停止後は通常版が録音全体をこのMacで認識します。"
+        case .cohereSpeechCPP:"録音中はAppleで仮表示し、停止後はspeech.cppで録音全体をこのMacで認識します。"
         }
     }
     private var preparationDetail:String {
@@ -96,7 +98,13 @@ import ForblazeCore
             else {"モデルをダウンロードしています。"}
         case .preparing:"認識の準備をしています。初回は時間がかかる場合があります。"
         case .failed:"モデルを準備できませんでした。"
-        default:model.speechEngine == .cohereFull ? "約4.26 GBのモデルを初回に取得します。" : "約530 MBのモデルを初回に取得します。"
+        default:
+            switch model.speechEngine {
+            case .apple: ""
+            case .cohereNano: "約530 MBのモデルを初回に取得します。"
+            case .cohereFull: "約4.26 GBのモデルを初回に取得します。"
+            case .cohereSpeechCPP: "約2.29 GBのモデルを初回に取得します。"
+            }
         }
     }
 }
