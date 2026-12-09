@@ -30,6 +30,25 @@ actor LiveDictionary:DictionaryStore {
     func save(_ text:String) {}
 }
 @MainActor struct LiveInputTests {
+    @Test func fullRecordingReplacesInlinePreviewAtItsOriginalInsertionPoint() async throws {
+        let speech=FakeSpeech(),sink=QueueSink()
+        let input=LiveInputSession(focus:LiveFocus(),dictionary:LiveDictionary(),sink:sink,clock:QueueClock())
+        let session=SessionCoordinator(speech:speech,clock:FakeClock(),input:input)
+        session.toggle();await session.awaitPreparation()
+        let id=try #require(session.state.session),segment=SegmentID()
+        speech.stream.continuation.yield(.init(session:id,segment:segment,range:.init(0,2),text:"URLを表示。",isFinal:false))
+        _=await sink.started.next()
+        #expect(session.state.phase == .listening)
+        #expect(sink.calls==[.init(deleteCount:0,insertion:"URLを表示。")])
+
+        session.toggle()
+        speech.stream.continuation.yield(.init(session:id,segment:segment,range:.init(0,4),text:"URLを共有してください。",isFinal:true))
+        speech.stream.continuation.finish()
+        await session.awaitFinalization();await session.awaitCleanup()
+        #expect(sink.calls==[.init(deleteCount:0,insertion:"URLを表示。"),.init(deleteCount:3,insertion:"共有してください。")])
+        #expect(session.state.phase == .idle && session.state.lastError==nil)
+    }
+
     @Test func stoppingBeforeAnyTextWaitsForALateWholeSentence() async throws {
         let speech=FakeSpeech(),clock=FakeClock(),sink=QueueSink()
         let input=LiveInputSession(focus:LiveFocus(),dictionary:LiveDictionary(),sink:sink,clock:QueueClock())

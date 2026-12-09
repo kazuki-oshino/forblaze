@@ -9,9 +9,15 @@ import ForblazeCore
     private static let previewIntervalSamples=sampleRate*8/10
     private static let previewWindowSamples=sampleRate*12
 
+    private struct Preview {
+        var startSample=0
+        var nextSample:Int
+        var prefix=""
+        var latest=""
+    }
+
     var onLevel:((Float)->Void)?
     var onProgress:((Double)->Void)?
-    var onPanelPreview:((SessionID,String)->Void)?
     var finalizationLimit:Duration {.seconds(60)}
     var resourceSnapshot:SpeechResourceSnapshot? {
         .init(rawAudioPeak:rawPeak.value,analyzerInputPeak:0,recognitionPeak:0,
@@ -27,8 +33,9 @@ import ForblazeCore
     private var output:AsyncThrowingStream<RecognitionResult,Error>.Continuation?
     private var collection:Task<[Float],Error>?
     private var previewTask:Task<Void,Never>?
-    private var nextPreviewSample=firstPreviewSamples
+    private var preview=Preview(nextSample:firstPreviewSamples)
     private var active:SessionID?
+    private var segment=SegmentID()
 
     init(clock:any SessionClock,capture:any MicrophoneCapturing=MicrophoneCapture(),
          transcribe:@escaping @Sendable ([Float]) async throws -> String) {
@@ -43,7 +50,7 @@ import ForblazeCore
         let result=AsyncThrowingStream<RecognitionResult,Error>.makeStream(bufferingPolicy:.bufferingNewest(1))
         rawPeak.reset()
         active=session;samples=input.continuation;output=result.continuation
-        nextPreviewSample=Self.firstPreviewSamples
+        segment=SegmentID();preview=Preview(nextSample:Self.firstPreviewSamples)
         collection=Task { [weak self] in
             var pcm:[Float]=[]
             do {
@@ -69,16 +76,37 @@ import ForblazeCore
     }
 
     private func schedulePreview(_ pcm:[Float],session:SessionID) {
-        guard onPanelPreview != nil,active==session,accepting.isOpen,
-              previewTask==nil,pcm.count>=nextPreviewSample else {return}
-        nextPreviewSample=pcm.count+Self.previewIntervalSamples
-        let audio=Array(pcm.suffix(Self.previewWindowSamples))
+        guard active==session,accepting.isOpen,previewTask==nil,pcm.count>=preview.nextSample else {return}
+        let limit=preview.startSample+Self.previewWindowSamples
+        let end=min(pcm.count,limit)
+        let audio=Array(pcm[preview.startSample..<end])
+        preview.nextSample=min(end+Self.previewIntervalSamples,limit)
         previewTask=Task { [weak self,transcribe] in
             defer {self?.previewTask=nil}
-            guard !Task.isCancelled,let text=try? await transcribe(audio),!text.isEmpty,
-                  !Task.isCancelled,let self,self.active==session,self.accepting.isOpen else {return}
-            self.onPanelPreview?(session,text)
+            guard !Task.isCancelled else {return}
+            let text=try? await transcribe(audio)
+            guard !Task.isCancelled,let self,self.active==session,self.accepting.isOpen else {return}
+            if let text,!text.isEmpty {
+                let separator=Self.isASCIIWordCharacter(self.preview.prefix.last) && Self.isASCIIWordCharacter(text.first) ? " " : ""
+                let snapshot=self.preview.prefix+separator+text
+                if snapshot != self.preview.latest,snapshot.count<=RetentionLimits.segmentCharacters {
+                    self.preview.latest=snapshot
+                    let range=AudioRange(0,Double(end)/Double(Self.sampleRate))
+                    self.output?.yield(.init(session:session,segment:self.segment,range:range,text:snapshot,isFinal:false,emittedAt:self.clock.elapsed))
+                }
+            }
+            if end==limit {
+                // 次の推論窓に進んでも、前の窓の文字は確定まで同じ編集区間に残す。
+                self.preview.prefix=self.preview.latest
+                self.preview.startSample=end
+                self.preview.nextSample=end+Self.firstPreviewSamples
+            }
         }
+    }
+
+    private static func isASCIIWordCharacter(_ character:Character?) -> Bool {
+        guard let character else {return false}
+        return character.isASCII && (character.isLetter || character.isNumber)
     }
 
     func startCapture(bufferSize:SpeechBufferSize) throws {
@@ -107,10 +135,10 @@ import ForblazeCore
         guard active==session,pcm.count>=160 else {return}
         let text=try await transcribe(pcm)
         try Task.checkCancellation()
-        guard active==session,!text.isEmpty else {return}
+        guard active==session,!text.isEmpty || !preview.latest.isEmpty else {return}
         guard text.count<=RetentionLimits.segmentCharacters else {throw SessionFailure.recognition}
         let range=AudioRange(0,Double(pcm.count)/Double(Self.sampleRate))
-        output.yield(.init(session:session,segment:SegmentID(),range:range,text:text,isFinal:true,emittedAt:clock.elapsed))
+        output.yield(.init(session:session,segment:segment,range:range,text:text,isFinal:true,emittedAt:clock.elapsed))
     }
 
     func cancel() async {
@@ -120,5 +148,6 @@ import ForblazeCore
         _=await collection?.result
         await previewTask?.value
         collection=nil;samples=nil;output=nil
+        preview=Preview(nextSample:Self.firstPreviewSamples)
     }
 }

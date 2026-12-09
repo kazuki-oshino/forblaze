@@ -3,7 +3,6 @@ import ForblazeCore
 import ForblazeApplication
 @MainActor @Observable final class DictationViewModel {
     private(set) var state=SessionState()
-    private(set) var preview=""
     var level:Float=0
     var forblazeMode=false
     var modelProgress:Double?
@@ -15,9 +14,8 @@ import ForblazeApplication
     init(toggle:@escaping () -> Void,copyRecovery:@escaping () -> Bool={false}) {
         toggleCommand=toggle;copyRecoveryCommand=copyRecovery
     }
-    func update(state:SessionState,preview:String,canCopyRecovery:Bool=false) {
+    func update(state:SessionState,canCopyRecovery:Bool=false) {
         self.state=state;recoveryAvailable=canCopyRecovery
-        self.preview=hasRecordingAppearance ? preview : ""
         if state.phase != .preparing {modelProgress=nil}
         if state.phase == .idle {level=0}
         else {didCopyRecovery=false}
@@ -37,7 +35,6 @@ import ForblazeApplication
         if recoveryHelp != nil {return 188}
         if errorText != nil {return 132}
         if modelProgress != nil {return 120}
-        if !preview.isEmpty {return 166}
         return 84
     }
     var suspensionHelp:String? {

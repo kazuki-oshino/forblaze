@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 録音状態と音量を表示し、Nanoの仮表示を受け取ったときは文字も表示する。
+/// 入力先の文章と重複しない、状態と音量だけのパネル。
 @MainActor struct StatusPanelView:View {
     // 外側の影とパネル内の余白を含む、下端からコピー操作までの高さ。
     static let copyActionAreaHeight:CGFloat=62
@@ -45,16 +45,6 @@ import SwiftUI
                 .background(.white.opacity(0.045),in:Capsule())
             }
             waveform(time:time,active:active).frame(height:16).accessibilityHidden(true)
-            if !model.preview.isEmpty {
-                VStack(alignment:.leading,spacing:4) {
-                    Text("仮表示").font(.system(size:10,weight:.medium)).foregroundStyle(.white.opacity(0.65))
-                    Text(verbatim:model.preview)
-                        .font(.system(size:13))
-                        .foregroundStyle(.white.opacity(0.90))
-                        .lineLimit(3,reservesSpace:true)
-                        .truncationMode(.head)
-                }
-            }
             if let progress=model.modelProgress {
                 VStack(alignment:.leading,spacing:5) {
                     Text("日本語モデルを準備中").font(.system(size:10)).foregroundStyle(.white.opacity(0.65))
