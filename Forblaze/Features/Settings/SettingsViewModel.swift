@@ -30,6 +30,10 @@ import ForblazeApplication
         get {preferences?.punctuationCorrection ?? false}
         set {setOption(.punctuationCorrection,enabled:newValue)}
     }
+    var speechCPPCleanTranscript:Bool {
+        get {preferences?.speechCPPCleanTranscript ?? false}
+        set {setOption(.speechCPPCleanTranscript,enabled:newValue)}
+    }
     var copyToClipboard:Bool {
         get {preferences?.copyToClipboard ?? false}
         set {setOption(.copyToClipboard,enabled:newValue)}

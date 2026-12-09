@@ -18,7 +18,7 @@ actor SpeechCPPRecognizer: CohereTranscribing {
         self.model = model
     }
 
-    func transcribe(_ samples: [Float]) async throws -> String {
+    func transcribe(_ samples: [Float], clean: Bool = false) async throws -> String {
         guard let model, !transcribing else { throw CocoaError(.fileReadUnknown) }
         if samples.isEmpty || CoherePipeline.isEffectivelySilent(samples[...]) { return "" }
         transcribing = true
@@ -28,7 +28,7 @@ actor SpeechCPPRecognizer: CohereTranscribing {
             if worker?.isRunning != true { try await start(model: model) }
             guard let worker else { throw CancellationError() }
             return try await withTaskCancellationHandler {
-                try await worker.transcribe(samples)
+                try await worker.transcribe(samples, clean: clean)
             } onCancel: {
                 worker.stop()
             }
@@ -115,7 +115,7 @@ private struct SpeechCPPWorker: Sendable {
         }
     }
 
-    @concurrent func transcribe(_ samples: [Float]) async throws -> String {
+    @concurrent func transcribe(_ samples: [Float], clean: Bool) async throws -> String {
         let id = UUID().uuidString
         let chunkSize = 64_000
         for (sequence, offset) in stride(from: 0, to: samples.count, by: chunkSize).enumerated() {
@@ -130,7 +130,7 @@ private struct SpeechCPPWorker: Sendable {
             try send(["type": "chunk", "id": id, "seq": sequence, "pcm": base64])
         }
         try send(["type": "transcribe", "id": id, "sample_rate": 16_000,
-                  "language": "ja", "transcript_mode": "verbatim"])
+                  "language": "ja", "transcript_mode": clean ? "clean" : "verbatim"])
 
         let decoder = JSONDecoder()
         for try await line in replies {

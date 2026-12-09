@@ -10,6 +10,7 @@ public typealias CohereNanoModel = CohereModel
         didSet {if status != oldValue {onChange?()}}
     }
     public var onChange:(()->Void)?
+    public var useCleanTranscript=false
     public private(set) var downloadProgress:Double? {
         didSet {if downloadProgress != oldValue {onChange?()}}
     }
@@ -62,7 +63,7 @@ public typealias CohereNanoModel = CohereModel
     private func updateDownloadProgress(_ value:Double) {downloadProgress=value}
 
     public func transcribe(_ samples:[Float]) async throws -> String {
-        try await recognizer.transcribe(samples)
+        try await recognizer.transcribe(samples,clean:useCleanTranscript)
     }
 
     public func close() async {
@@ -74,7 +75,7 @@ public typealias CohereNanoModel = CohereModel
 
 protocol CohereTranscribing: Sendable {
     func load(from directory: URL) async throws
-    func transcribe(_ samples: [Float]) async throws -> String
+    func transcribe(_ samples: [Float], clean: Bool) async throws -> String
     func close() async
 }
 
@@ -90,10 +91,11 @@ private actor CohereRecognizer: CohereTranscribing {
             model:variant == .full ? .transcribe2 : .transcribe2Nano,wordTimestamps:false)
     }
 
-    func transcribe(_ samples:[Float]) async throws -> String {
+    func transcribe(_ samples:[Float],clean:Bool) async throws -> String {
         guard let models else {throw CocoaError(.fileReadNoSuchFile)}
         let result=try await pipeline.transcribeLong(
             audio:samples,models:models,language:.japanese,
+            transcriptMode:clean ? .clean : .verbatim,
             chunking:.pauseAligned(),skipSilentWindows:true)
         guard result.cappedWindows==0 else {throw CocoaError(.fileReadCorruptFile)}
         return result.text.trimmingCharacters(in:.whitespacesAndNewlines)

@@ -54,6 +54,14 @@ import ForblazeCore
                 }
             }
         }
+        if model.speechEngine == .cohereSpeechCPP {
+            SettingsGroup(title:"文章の補正") {
+                SettingsCard {
+                    SettingsToggleRow(title:"言いよどみや繰り返しを省く",detail:"録音停止後の確定文から「えー」などを省きます。",identifier:"speechCPPCleanTranscript",isOn:$model.speechCPPCleanTranscript)
+                        .disabled(!model.canEditOptions)
+                }
+            }
+        }
         SettingsGroup(title:"クリップボード") {
             SettingsCard {
                 SettingsToggleRow(title:"音声入力の終了時にコピーする",detail:"その回に音声入力した全文をクリップボードにコピーします。何も入力されなかった場合は変更しません。",identifier:"copyToClipboard",isOn:$model.copyToClipboard)

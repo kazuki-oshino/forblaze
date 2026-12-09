@@ -3,7 +3,7 @@ import Testing
 @testable import ForblazeCohere
 
 struct SpeechCPPRecognizerTests {
-    @Test(.timeLimit(.minutes(1))) func receivesTwoResultsFromOneWorker() async throws {
+    @Test(.timeLimit(.minutes(1))) func switchesTranscriptModeWithinOneWorker() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -16,9 +16,10 @@ struct SpeechCPPRecognizerTests {
             case "$line" in
                 *'"type":"transcribe"'*)
                     id=$(printf '%s\n' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+                    mode=$(printf '%s\n' "$line" | /usr/bin/sed -n 's/.*"transcript_mode":"\([^"]*\)".*/\1/p')
                     turn=$((turn + 1))
                     printf '{"type":"progress","id":"%s","done":0.5}\n' "$id"
-                    printf '{"type":"end","id":"%s","text":"%s回目","stop":"complete"}\n' "$id" "$turn"
+                    printf '{"type":"end","id":"%s","text":"%s回目 %s","stop":"complete"}\n' "$id" "$turn" "$mode"
                     ;;
             esac
         done
@@ -29,8 +30,9 @@ struct SpeechCPPRecognizerTests {
         try await recognizer.load(from: directory)
         do {
             #expect(try await recognizer.transcribe([0, 0]) == "")
-            #expect(try await recognizer.transcribe([0.5, -0.5]) == "1回目")
-            #expect(try await recognizer.transcribe([0.5, -0.5]) == "2回目")
+            #expect(try await recognizer.transcribe([0.5, -0.5]) == "1回目 verbatim")
+            #expect(try await recognizer.transcribe([0.5, -0.5], clean: true) == "2回目 clean")
+            #expect(try await recognizer.transcribe([0.5, -0.5]) == "3回目 verbatim")
         } catch {
             await recognizer.close()
             throw error

@@ -80,7 +80,7 @@ import ForblazeCohere
             self?.speech.prewarmEnabled=self?.settings.current?.prewarmRecognition ?? false
             self?.speech.bufferSize=self?.settings.current?.speechBufferSize ?? .standard
             self?.model.forblazeMode=self?.settings.current?.forblazeMode ?? false
-            self?.applySpeechEngine()
+            self?.applySpeechSettings()
             self?.presenter.refresh()
         }
         nanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereNano) }
@@ -99,7 +99,7 @@ import ForblazeCohere
         presenter.onRefresh={ [weak self] in self?.refresh() }
         presenter.onPermission={ [weak self] in self?.refresh(request:$0) }
         presenter.onQuit={ [weak self] in self?.quit() }
-        applySpeechEngine()
+        applySpeechSettings()
         system.start()
         refresh()
     }
@@ -111,8 +111,10 @@ import ForblazeCohere
         case .cohereSpeechCPP:speechCPPModel
         }
     }
-    private func applySpeechEngine() {
-        let engine=settings.current?.speechEngine ?? .apple
+    private func applySpeechSettings() {
+        let preferences=settings.current
+        speechCPPModel.useCleanTranscript=preferences?.speechCPPCleanTranscript ?? false
+        let engine=preferences?.speechEngine ?? .apple
         guard permissions.speechEngine != engine else {return}
         speech.selectEngine(engine)
         permissions.speechEngine=engine

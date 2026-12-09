@@ -9,8 +9,10 @@ import ForblazeMacOS
         let previous=try JSONDecoder().decode(AppSettings.self,from:old)
         let previousJSON=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(previous)) as? [String:Any])
         #expect(previousJSON["speechEngine"] as? String == "apple")
+        #expect(previousJSON["speechCPPCleanTranscript"] as? Bool == false)
         var upgraded=previousJSON
         upgraded["speechEngine"]="cohereNano"
+        upgraded["speechCPPCleanTranscript"]=true
         let nano=try JSONDecoder().decode(AppSettings.self,from:JSONSerialization.data(withJSONObject:upgraded))
         let name="forblaze.tests."+UUID().uuidString,defaults=UserDefaults(suiteName:name)!
         defer {defaults.removePersistentDomain(forName:name)}
@@ -19,6 +21,7 @@ import ForblazeMacOS
         guard case .valid(let loaded)=try store.load() else {Issue.record("保存した設定が読めない");return}
         let restored=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(loaded)) as? [String:Any])
         #expect(restored["speechEngine"] as? String == "cohereNano")
+        #expect(loaded.speechCPPCleanTranscript)
         #expect(loaded.binding==previous.binding)
     }
     @Test func outputSilencingIsOptInAndSurvivesReload() throws {
