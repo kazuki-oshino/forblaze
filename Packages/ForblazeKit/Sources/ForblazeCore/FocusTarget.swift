@@ -4,16 +4,21 @@ public struct TargetID: Hashable, Sendable {
     public let element: UInt64
     public init(process: Int32, element: UInt64) { self.process=process;self.element=element }
 }
-public enum TargetCapability: Sendable {case editable, noneditable, protected, unavailable}
+public enum TargetCapability: Equatable, Sendable {
+    case editable, finalOnly(String), noneditable, protected, unavailable
+    public var permitsInput:Bool {
+        switch self {case .editable,.finalOnly:true;case .noneditable,.protected,.unavailable:false}
+    }
+}
 public enum TargetIssue: String, Sendable {case changed, unavailable, noneditable, protected}
 public struct FocusTarget: Equatable, Sendable {
     public let id: TargetID?
     public let capability: TargetCapability
     public init(id: TargetID?, capability: TargetCapability) {self.id=id;self.capability=capability}
-    public var permitsInput: Bool {capability == .editable && id != nil}
+    public var permitsInput: Bool {capability.permitsInput && id != nil}
     public var inputIssue: TargetIssue? {
         switch capability {
-        case .editable: return id == nil ? .unavailable:nil
+        case .editable,.finalOnly: return id == nil ? .unavailable:nil
         case .noneditable: return .noneditable
         case .protected: return .protected
         case .unavailable: return .unavailable

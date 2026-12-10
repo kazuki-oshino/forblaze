@@ -10,6 +10,7 @@ import ForblazeCore
     private let diagnostics:DiagnosticRecorder?
     private var clipboardText:String?
     private var latestRecognitionText:String?
+    private var finalOnlyText:String?
     private var recoveryText:String?
     public var hasRecoveryText:Bool {clipboard != nil && recoveryText != nil}
     private var punctuation:LivePunctuationSession?
@@ -60,7 +61,8 @@ import ForblazeCore
         let target=await focus.prepare();try Task.checkCancellation()
         if let issue=target.inputIssue {throw SessionFailure.target(issue)}
         guard let id=target.target.id else {throw SessionFailure.target(.unavailable)}
-        let context=InjectionContext(session:session,epoch:target.epoch,target:id);self.context=context
+        if case .finalOnly=target.target.capability {finalOnlyText=""}
+        let context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:finalOnlyText != nil);self.context=context
         focus.start()
         let snapshot=try await dictionary.load();try Task.checkCancellation()
         guard self.context?.session==session else {throw CancellationError()}
@@ -79,7 +81,7 @@ import ForblazeCore
             self.clipboardText?.removeLast(acknowledgment.deleted)
             self.clipboardText?.append(contentsOf:acknowledgment.inserted)
         }
-        if punctuationEnabled(),let punctuationService,let queue {
+        if finalOnlyText==nil,punctuationEnabled(),let punctuationService,let queue {
             punctuation=LivePunctuationSession(service:punctuationService,clock:clock,queue:queue,allows:{ [weak self] in
                 guard let self else {return false}
                 return self.context?.session==session && self.state.allows(session,context.epoch)
@@ -98,19 +100,33 @@ import ForblazeCore
     }
     public func receive(_ result:RecognitionResult) {
         guard let context,state.allows(result.session,context.epoch),result.session==context.session else {return}
+        guard finalOnlyText==nil || result.isFinal else {return}
         let receivedAt=clock.elapsed
         let handoff=result.emittedAt.flatMap {$0<=receivedAt ? receivedAt-$0:nil}
         let corrected:TransformedText?
         if punctuation != nil {corrected=transform.applyWithProtection(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters)}
         else {corrected=transform.apply(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters).map {TransformedText(text:$0)}}
         guard let corrected else {onFailure?(result.session);return}
+        if let buffered=finalOnlyText {
+            guard buffered.count+corrected.text.count<=RetentionLimits.segmentCharacters*2 else {onFailure?(result.session);return}
+            finalOnlyText=buffered+corrected.text
+            if clipboard != nil,finalOnlyText?.isEmpty==false {latestRecognitionText=finalOnlyText}
+            return
+        }
         if clipboard != nil,!corrected.text.isEmpty {latestRecognitionText=corrected.text}
         let value=SegmentText(id:result.segment,range:result.range,text:corrected.text,isFinal:result.isFinal,protectedPunctuation:corrected.protectedPunctuation)
         if let punctuation {punctuation.receive(value,receivedAt:receivedAt,handoff:handoff)} else {queue?.enqueue(value,receivedAt:receivedAt,handoff:handoff)}
     }
+    func publishFinalText() async throws {
+        guard finalOnlyText?.isEmpty==false,let context,state.phase == .finishing else {return}
+        _=try await confirm()
+        guard state.allows(context.session,context.epoch),let text=finalOnlyText,!text.isEmpty else {return}
+        finalOnlyText=""
+        queue?.enqueue(EditableTextSnapshot(text:text,closesEditing:true,isRecognitionFinal:true))
+    }
     public func drain() async {await punctuation?.finish();await queue?.drain()}
     public func close() async {
-        recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil
+        recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil;finalOnlyText=nil
         context=nil;punctuation?.invalidate()
         await queue?.close();await punctuation?.close();punctuation=nil;queue=nil;transform=TextTransform {$0}
         await focus.stop()

@@ -3,7 +3,10 @@ public struct InjectionContext:Sendable {
     public let session:SessionID
     public let epoch:TargetEpoch
     public let target:TargetID
-    public init(session:SessionID,epoch:TargetEpoch,target:TargetID) {self.session=session;self.epoch=epoch;self.target=target}
+    public let finalTextOnly:Bool
+    public init(session:SessionID,epoch:TargetEpoch,target:TargetID,finalTextOnly:Bool=false) {
+        self.session=session;self.epoch=epoch;self.target=target;self.finalTextOnly=finalTextOnly
+    }
 }
 public struct TextAcknowledgment: Sendable {
     public let deleted:Int

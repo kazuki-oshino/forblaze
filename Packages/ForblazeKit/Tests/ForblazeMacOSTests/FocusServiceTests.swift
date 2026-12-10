@@ -135,6 +135,21 @@ private actor SlowRetryProbe:FocusProbe {
         #expect(FocusCapability.classify(role:kAXTextAreaRole,subrole:nil,enabled:true) == .editable)
     }
 
+    @Test func onlyTheMuseMessageComposerAllowsFinalTextOnAButton() {
+        let muse="com.meta.endo",label="Message in テスト用チャット ファイルを添付 送信"
+        let main="メッセージ ファイルを添付 メッセージを音声入力 送信"
+        let mainTitle="メッセージ ファイルを添付 送信"
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:["",label]) == .finalOnly(label))
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:[main]) == .finalOnly(main))
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:[mainTitle]) == .finalOnly(mainTitle))
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:["メッセージ"]) == .noneditable)
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:["Message in テスト用チャット"]) == .noneditable)
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:muse,labels:["送信"]) == .noneditable)
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:true,bundleIdentifier:"example.other",labels:[label]) == .noneditable)
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:nil,enabled:false,bundleIdentifier:muse,labels:[label]) == .noneditable)
+        #expect(FocusCapability.classify(role:kAXButtonRole,subrole:kAXSecureTextFieldSubrole,enabled:true,bundleIdentifier:muse,labels:[label]) == .protected)
+    }
+
     @Test func knownAppOrSpaceChangeIsDifferentFromUnavailableAXResponse() async {
         let probe=DelayedFocusProbe(),focus=AXFocusService(probe:DelayedFocusProbe(),process:{1},clock:NoFocusClock())
         var change:FocusSnapshot?

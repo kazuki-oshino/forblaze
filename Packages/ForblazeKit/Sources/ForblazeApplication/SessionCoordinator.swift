@@ -112,6 +112,7 @@ import ForblazeCore
                         try Task.checkCancellation()
                         try await speech.finalize()
                         await subscription?.value
+                        try await input?.publishFinalText()
                         await input?.drain()
                         try Task.checkCancellation()
                         diagnostics?.submit(.finalizationFinished,milliseconds:milliseconds(clock.elapsed-finishingTime))

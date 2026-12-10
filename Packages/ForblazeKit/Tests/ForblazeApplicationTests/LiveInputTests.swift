@@ -30,6 +30,47 @@ actor LiveDictionary:DictionaryStore {
     func save(_ text:String) {}
 }
 @MainActor struct LiveInputTests {
+    @Test func finalOnlyTargetReceivesOneInsertionAfterStopping() async throws {
+        let speech=FakeSpeech(),focus=LiveFocus(),sink=QueueSink()
+        focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.finalOnly("テスト用チャット")),epoch:.init(7))
+        let input=LiveInputSession(focus:focus,dictionary:LiveDictionary(),sink:sink,clock:QueueClock())
+        let session=SessionCoordinator(speech:speech,clock:FakeClock(),input:input)
+        session.toggle();await session.awaitPreparation()
+        let id=try #require(session.state.session),first=SegmentID(),second=SegmentID()
+        let updates=AsyncStream<Void>.makeStream()
+        var iterator=updates.stream.makeAsyncIterator()
+        session.onRecognition={_ in updates.continuation.yield(())}
+        speech.stream.continuation.yield(.init(session:id,segment:first,range:.init(0,1),text:"書き直される途中の文",isFinal:false))
+        speech.stream.continuation.yield(.init(session:id,segment:first,range:.init(0,2),text:"誤字です。",isFinal:true))
+        _=await iterator.next();_=await iterator.next()
+        await input.drain()
+        #expect(sink.calls.isEmpty)
+
+        session.toggle()
+        speech.stream.continuation.yield(.init(session:id,segment:second,range:.init(2,3),text:"続きです。",isFinal:true))
+        speech.stream.continuation.finish()
+        await session.awaitFinalization();await session.awaitCleanup()
+        #expect(sink.calls==[.init(deleteCount:0,insertion:"正字です。続きです。")])
+        #expect(session.state.phase == .idle && session.state.lastError==nil)
+        #expect(focus.reads==3)
+    }
+
+    @Test func finalOnlyTargetIsCheckedAgainBeforeInsertion() async throws {
+        let speech=FakeSpeech(),focus=LiveFocus(),sink=QueueSink()
+        focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.finalOnly("テスト用チャット")),epoch:.init(7))
+        let input=LiveInputSession(focus:focus,dictionary:LiveDictionary(),sink:sink,clock:QueueClock())
+        let session=SessionCoordinator(speech:speech,clock:FakeClock(),input:input)
+        session.toggle();await session.awaitPreparation()
+        let id=try #require(session.state.session)
+        session.toggle()
+        focus.snapshot = .init(target:.init(id:.init(process:1,element:2),capability:.editable),epoch:.init(8))
+        speech.stream.continuation.yield(.init(session:id,segment:SegmentID(),range:.init(0,1),text:"別の場所には入れない。",isFinal:true))
+        speech.stream.continuation.finish()
+        await session.awaitFinalization();await session.awaitCleanup()
+        #expect(sink.calls.isEmpty)
+        #expect(session.state.lastError == .target(.changed))
+    }
+
     @Test func fullRecordingReplacesInlinePreviewAtItsOriginalInsertionPoint() async throws {
         let speech=FakeSpeech(),sink=QueueSink()
         let input=LiveInputSession(focus:LiveFocus(),dictionary:LiveDictionary(),sink:sink,clock:QueueClock())

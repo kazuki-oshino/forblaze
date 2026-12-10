@@ -29,10 +29,20 @@ extension FocusProbe {
     }
 }
 enum FocusCapability {
-    static func classify(role:String?,subrole:String?,enabled:Bool?) -> TargetCapability {
+    static let museBundleIdentifier="com.meta.endo"
+    static func classify(role:String?,subrole:String?,enabled:Bool?,bundleIdentifier:String?=nil,labels:[String]=[]) -> TargetCapability {
         if subrole==kAXSecureTextFieldSubrole {return .protected}
         if enabled==false {return .noneditable}
         guard let role else {return .unavailable}
+        if role==kAXButtonRole,enabled==true,bundleIdentifier==museBundleIdentifier {
+            for label in labels {
+                let name=label.split(whereSeparator:\.isWhitespace).joined(separator:" ")
+                let messageField=name.hasPrefix("Message in ") || name.hasPrefix("メッセージ ")
+                if messageField,name.contains("ファイルを添付"),name.contains("送信") {
+                    return .finalOnly(name)
+                }
+            }
+        }
         guard role==kAXTextFieldRole || role==kAXTextAreaRole || role==kAXComboBoxRole else {return .noneditable}
         return .editable
     }
@@ -87,13 +97,24 @@ private struct NativeFocusAccessibilityAccess: FocusAccessibilityAccess {
         let names=[kAXRoleAttribute,kAXSubroleAttribute,kAXEnabledAttribute] as CFArray
         if AXUIElementCopyMultipleAttributeValues(element,names,[],&values) == .success,
            let values=values as? [Any],values.count==3 {
-            return FocusCapability.classify(role:values[0] as? String,subrole:values[1] as? String,enabled:values[2] as? Bool)
+            return classify(element,role:values[0] as? String,subrole:values[1] as? String,enabled:values[2] as? Bool)
         }
         // 一括取得を実装していない入力先でも、従来の確認を省略しない。
         let role=string(element,kAXRoleAttribute),subrole=string(element,kAXSubroleAttribute)
         var enabled:CFTypeRef?
         let status=AXUIElementCopyAttributeValue(element,kAXEnabledAttribute as CFString,&enabled)
-        return FocusCapability.classify(role:role,subrole:subrole,enabled:status == .success ? enabled as? Bool:nil)
+        return classify(element,role:role,subrole:subrole,enabled:status == .success ? enabled as? Bool:nil)
+    }
+    private func classify(_ element:AXUIElement,role:String?,subrole:String?,enabled:Bool?) -> TargetCapability {
+        var pid:pid_t=0
+        guard role==kAXButtonRole,subrole != kAXSecureTextFieldSubrole,enabled==true,
+              AXUIElementGetPid(element,&pid) == .success,
+              NSRunningApplication(processIdentifier:pid)?.bundleIdentifier==FocusCapability.museBundleIdentifier else {
+            return FocusCapability.classify(role:role,subrole:subrole,enabled:enabled)
+        }
+        let labels=[kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute].compactMap {string(element,$0)}
+        return FocusCapability.classify(role:role,subrole:subrole,enabled:enabled,
+                                        bundleIdentifier:FocusCapability.museBundleIdentifier,labels:labels)
     }
     func elementsEqual(_ lhs:AXUIElement,_ rhs:AXUIElement)->Bool {CFEqual(lhs,rhs)}
     func manualAccessibility(in app:AXUIElement)->ManualAccessibilityState {
@@ -209,7 +230,7 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             capability=element.map {access.capability(of:$0)} ?? .unavailable
             if let reason=await interruption() {return await finish(reason)}
             if recoveryNow()>=deadline {return await finish(.timedOut)}
-            if capability != .unavailable {return await finish(capability == .editable ? .recovered:.rejected)}
+            if capability != .unavailable {return await finish(capability.permitsInput ? .recovered:.rejected)}
         }
         return await finish(.timedOut)
     }

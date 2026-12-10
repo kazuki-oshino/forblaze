@@ -8,7 +8,7 @@ public struct FocusRecoveryDiagnostic:Sendable,Encodable {
         case editable,noneditable,protected,unavailable
         public init(_ value:TargetCapability) {
             switch value {
-            case .editable:self = .editable
+            case .editable,.finalOnly:self = .editable
             case .noneditable:self = .noneditable
             case .protected:self = .protected
             case .unavailable:self = .unavailable

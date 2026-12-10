@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 import Foundation
 import Synchronization
@@ -61,6 +62,26 @@ private final class InterruptedEditAccess:FocusAccessibilityAccess {
     }
 }
 @MainActor struct TextSinkTests {
+    @Test(arguments:[false,true]) func finalOnlyTargetPastesOnceAndPreservesClipboard(newCopy:Bool) async {
+        let focus=SinkFocus(),poster=PosterFake(),board=NSPasteboard.withUniqueName()
+        let final=InjectionContext(session:context.session,epoch:context.epoch,target:context.target,finalTextOnly:true)
+        focus.snapshot = .init(target:.init(id:final.target,capability:.finalOnly("テスト用チャット")),epoch:final.epoch)
+        let sink=CGEventTextSink(focus:focus,poster:poster,clock:SinkClock(),pasteboard:board)
+        _=board.setString("元のコピー",forType:.string)
+        var pasted:String?
+        poster.afterPost={
+            pasted=board.string(forType:.string)
+            if newCopy {board.clearContents();_=board.setString("新しいコピー",forType:.string)}
+        }
+        let insertion=await sink.send(.init(deleteCount:0,insertion:"テスト文"),context:final,permit:{true})
+        let deletion=await sink.send(.init(deleteCount:1,insertion:"訂正"),context:final,permit:{true})
+        #expect(insertion.completed && insertion.inserted=="テスト文")
+        #expect(!deletion.completed && deletion.deleted==0)
+        #expect(poster.calls==[.paste(final.target.process)])
+        #expect(pasted=="テスト文")
+        #expect(board.string(forType:.string)==(newCopy ? "新しいコピー":"元のコピー"))
+    }
+
     @Test(arguments:[true,false])
     func resumesAMultiStrokeRewriteOnlyWhenTextAndCaretMatch(sameCaret:Bool) async throws {
         let access=InterruptedEditAccess(),poster=PosterFake()

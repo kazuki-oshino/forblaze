@@ -1,12 +1,13 @@
+import AppKit
 import CoreGraphics
 import ForblazeCore
 import ForblazeApplication
-enum TextStroke:Equatable {case backspace,unicode(String)}
+enum TextStroke:Equatable {case backspace,unicode(String),paste(Int32)}
 @MainActor protocol TextEventPoster:AnyObject {func post(_ stroke:TextStroke) -> Bool}
 @MainActor private final class NativeTextEventPoster:TextEventPoster {
     func post(_ stroke:TextStroke) -> Bool {
         let code:CGKeyCode
-        switch stroke {case .backspace:code=51;case .unicode:code=0}
+        switch stroke {case .backspace:code=51;case .unicode:code=0;case .paste:code=9}
         guard let down=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true),
               let up=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:false) else {return false}
         for event in [down,up] {
@@ -16,7 +17,12 @@ enum TextStroke:Equatable {case backspace,unicode(String)}
                 event.keyboardSetUnicodeString(stringLength:units.count,unicodeString:&units)
             }
         }
-        down.post(tap:.cgSessionEventTap);up.post(tap:.cgSessionEventTap)
+        if case .paste(let process)=stroke {
+            down.flags = .maskCommand;up.flags = .maskCommand
+            down.postToPid(process);up.postToPid(process)
+        } else {
+            down.post(tap:.cgSessionEventTap);up.post(tap:.cgSessionEventTap)
+        }
         return true
     }
 }
@@ -38,26 +44,32 @@ enum UnicodeChunks {
     private let focus:any FocusService
     private let poster:any TextEventPoster
     private let clock:any SessionClock
+    private let pasteboard:NSPasteboard
     private var costContext:InjectionContext?
     private var costs=LocalizedEditCosts()
-    public init(focus:any FocusService,clock:any SessionClock=MonotonicSessionClock()) {self.focus=focus;self.clock=clock;poster=NativeTextEventPoster()}
-    init(focus:any FocusService,poster:any TextEventPoster,clock:any SessionClock=MonotonicSessionClock()) {self.focus=focus;self.poster=poster;self.clock=clock}
+    public convenience init(focus:any FocusService,clock:any SessionClock=MonotonicSessionClock()) {
+        self.init(focus:focus,poster:NativeTextEventPoster(),clock:clock)
+    }
+    init(focus:any FocusService,poster:any TextEventPoster,clock:any SessionClock=MonotonicSessionClock(),pasteboard:NSPasteboard = .general) {
+        self.focus=focus;self.poster=poster;self.clock=clock;self.pasteboard=pasteboard
+    }
     public func send(_ edit:TextEdit,context:InjectionContext,permit:@escaping @MainActor ()->Bool) async -> TextAcknowledgment {
         if costContext?.session != context.session || costContext?.epoch != context.epoch || costContext?.target != context.target {
             costContext=context;costs=LocalizedEditCosts()
         }
-        guard edit.deleteCount>=0,let chunks=UnicodeChunks.split(edit.insertion) else {return .init(deleted:0,inserted:"",completed:false)}
+        guard edit.deleteCount>=0 else {return .init(deleted:0,inserted:"",completed:false)}
         var deleted=0,inserted=""
         var timing=TextIssueTiming()
         var localizedDiagnostic:LocalizedEditDiagnostic?
         let axFocus=focus as? AXFocusService
         func acknowledgment(_ completed:Bool)->TextAcknowledgment {.init(deleted:deleted,inserted:inserted,completed:completed,timing:timing,localizedDiagnostic:localizedDiagnostic)}
-        func ready() async -> Bool {
-            guard permit(),!Task.isCancelled else {return false}
+        func ready() async -> TargetCapability? {
+            guard permit(),!Task.isCancelled else {return nil}
             let start=clock.elapsed
             let target=await focus.read()
             timing.focus += clock.elapsed-start
-            return permit() && !Task.isCancelled && target.epoch==context.epoch && target.target.id==context.target && target.target.permitsInput
+            guard permit(),!Task.isCancelled,target.epoch==context.epoch,target.target.id==context.target,target.target.permitsInput else {return nil}
+            return target.target.capability
         }
         func post(_ stroke:TextStroke)->Bool {
             guard permit(),!Task.isCancelled,axFocus?.isCurrent(context) != false else {return false}
@@ -67,6 +79,18 @@ enum UnicodeChunks {
         func yield() async {
             let start=clock.elapsed;await Task.yield();timing.cooperativeYield += clock.elapsed-start
         }
+        if context.finalTextOnly {
+            // Museでは文字キーを発行すると二重に入力されるため、確定文を一度貼り付ける。
+            guard edit.deleteCount==0 else {return acknowledgment(false)}
+            guard !edit.insertion.isEmpty else {return acknowledgment(true)}
+            let pasted=await pasteFinalText(edit.insertion,authorize:{
+                if case .finalOnly?=await ready() {return true}
+                return false
+            },issue:{post(.paste(context.target.process))})
+            if pasted {inserted=edit.insertion}
+            return acknowledgment(pasted)
+        }
+        guard let chunks=UnicodeChunks.split(edit.insertion) else {return acknowledgment(false)}
         if let change=edit.localized,!costs.shouldAttempt(change) {
             localizedDiagnostic = .init(stage:.validation,reason:costs.hasEvidence ? .unfavorableCost:.unmeasuredCost,fallbackAllowed:true,attempted:false)
         }
@@ -101,15 +125,40 @@ enum UnicodeChunks {
         }
         defer {recoveringFocus?.ordinaryEditProgress=nil}
         for _ in 0..<edit.deleteCount {
-            guard await ready(),post(.backspace) else {return acknowledgment(false)}
+            guard await ready() == .editable,post(.backspace) else {return acknowledgment(false)}
             deleted += 1;await yield()
         }
         for chunk in chunks {
-            guard await ready(),post(.unicode(chunk)) else {return acknowledgment(false)}
+            guard await ready() == .editable,post(.unicode(chunk)) else {return acknowledgment(false)}
             inserted += chunk;await yield()
         }
         costs.recordOrdinary(milliseconds:milliseconds(clock.elapsed-ordinaryStart),strokes:edit.deleteCount+chunks.count)
         return acknowledgment(true)
+    }
+    private func pasteFinalText(_ text:String,authorize:() async -> Bool,issue:()->Bool) async -> Bool {
+        let originalChange=pasteboard.changeCount
+        var saved:[NSPasteboardItem]=[]
+        for item in pasteboard.pasteboardItems ?? [] {
+            let copy=NSPasteboardItem()
+            for type in item.types {
+                guard let data=item.data(forType:type),copy.setData(data,forType:type) else {return false}
+            }
+            saved.append(copy)
+        }
+        guard await authorize(),pasteboard.changeCount==originalChange else {return false}
+        pasteboard.clearContents()
+        let staged=pasteboard.setString(text,forType:.string)
+        let stagedChange=pasteboard.changeCount
+        defer {
+            if pasteboard.changeCount==stagedChange {
+                pasteboard.clearContents()
+                if !saved.isEmpty {_=pasteboard.writeObjects(saved)}
+            }
+        }
+        guard staged,issue() else {return false}
+        // 貼り付け先が一時データを読むまで待ち、この間に行われた新しいコピーは保持する。
+        try? await clock.sleep(for:.milliseconds(150))
+        return true
     }
     private func milliseconds(_ duration:Duration)->Double {
         Double(duration.components.seconds)*1000+Double(duration.components.attoseconds)/1_000_000_000_000_000
