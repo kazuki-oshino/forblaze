@@ -1,8 +1,9 @@
 import ForblazeCore
 public enum SpeechEngine: String, Codable, CaseIterable, Sendable {
-    case apple, cohereNano, cohereFull, cohereSpeechCPP
+    case apple, cohereNano, cohereFull, cohereSpeechCPP, cohereSpeechCPPNano
 
     public var usesAppleSpeech:Bool {self != .cohereNano}
+    public var usesSpeechCPP:Bool {self == .cohereSpeechCPP || self == .cohereSpeechCPPNano}
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {

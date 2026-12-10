@@ -10,7 +10,7 @@ struct AvailabilityTests {
         }
         #expect(!Availability(permissions:granted,model:.installed,eventTap:.available).canStart)
     }
-    @Test(arguments:[SpeechEngine.cohereFull,.cohereSpeechCPP])
+    @Test(arguments:[SpeechEngine.cohereFull,.cohereSpeechCPP,.cohereSpeechCPPNano])
     func hybridNeedsTheLocalModelAndApplePreviewPermission(engine:SpeechEngine) {
         var granted=Dictionary(uniqueKeysWithValues:PermissionKind.allCases.map {($0,PermissionStatus.granted)})
         #expect(Availability(permissions:granted,model:.installed,eventTap:.available,speechEngine:engine).canStart)

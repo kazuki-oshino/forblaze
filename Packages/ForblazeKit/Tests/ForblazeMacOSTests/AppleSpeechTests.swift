@@ -15,7 +15,9 @@ import ForblazeApplication
     func prepare(session:SessionID,farField:Bool,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error> {vocabularies.append(vocabulary);calls.append("prepare");await preparing.send(true);if let prepareGate {_=await prepareGate.next()};return stream.stream}
     var captureSizes:[SpeechBufferSize]=[]
     var warmups:[Bool]=[]
+    var preparationClosed=false
     func maintainPreparation(enabled:Bool,farField:Bool) {warmups.append(enabled)}
+    func closePreparation() async {preparationClosed=true}
     func startCapture(bufferSize:SpeechBufferSize) throws {captureSizes.append(bufferSize);calls.append("capture");if failCapture {throw SessionFailure.audioDevice}}
     func closeInput() {calls.append("close")}
     func stopCapture() async {calls.append("release")}
@@ -23,6 +25,19 @@ import ForblazeApplication
     func cancel() async {calls.append("cancel");stream.continuation.finish();resourceSnapshot = .init()}
 }
 @MainActor struct AppleSpeechTests {
+    @Test func speechCPPNanoSelectionUsesItsOwnBackend() async throws {
+        let apple=FakeSpeechBackend(),nano=FakeSpeechBackend(),speechCPP=FakeSpeechBackend(),speechCPPNano=FakeSpeechBackend()
+        let service=AppleSpeechService(backend:apple,nano:nano,speechCPP:speechCPP,speechCPPNano:speechCPPNano)
+        service.selectEngine(.cohereSpeechCPPNano)
+        _=try await service.start(session:SessionID())
+        service.closeInput();await service.stopAudio();try await service.finalize()
+        #expect(speechCPPNano.calls==["prepare","capture","close","release","finalize"])
+        #expect(apple.calls.isEmpty && nano.calls.isEmpty && speechCPP.calls.isEmpty)
+        try await service.cancel()
+        await service.closePreparation()
+        #expect(speechCPPNano.preparationClosed)
+    }
+
     @Test func speechCPPSelectionUsesItsOwnBackend() async throws {
         let apple=FakeSpeechBackend(),full=FakeSpeechBackend(),speechCPP=FakeSpeechBackend()
         let service=AppleSpeechService(backend:apple,full:full,speechCPP:speechCPP)

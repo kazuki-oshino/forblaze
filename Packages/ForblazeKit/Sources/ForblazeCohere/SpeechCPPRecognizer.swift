@@ -5,15 +5,19 @@ import Synchronization
 
 actor SpeechCPPRecognizer: CohereTranscribing {
     private let executable: URL?
+    private let modelFilename: String
     private var model: URL?
     private var worker: SpeechCPPWorker?
     private var transcribing = false
 
-    init(executable: URL?) { self.executable = executable }
+    init(executable: URL?, modelFilename: String) {
+        self.executable = executable
+        self.modelFilename = modelFilename
+    }
 
     func load(from directory: URL) async throws {
         close()
-        let model = directory.appending(path: CohereModelAssets.speechCPPFilename)
+        let model = directory.appending(path: modelFilename)
         try await start(model: model)
         self.model = model
     }

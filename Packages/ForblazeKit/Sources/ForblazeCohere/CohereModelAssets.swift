@@ -4,6 +4,7 @@ import Foundation
 
 struct CohereModelAssets: Sendable {
     static let speechCPPFilename = "cohere-transcribe-2.1B-v2.0-Q8_0.gguf"
+    static let speechCPPNanoFilename = "cohere-transcribe-456M-v2.0-Q8_0.gguf"
     private struct ModelFile: Sendable {
         let path:String
         let size:Int
@@ -62,6 +63,10 @@ struct CohereModelAssets: Sendable {
             subpath="sakasegawa/cohere-transcribe-2.0-GGUF/resolve/2216e3e003943341daeebb0bdcd82cf9f749c188/"
             name="CohereSpeechCPP-v0.15.0-Q8"
             files=[.init(Self.speechCPPFilename,2_294_619_296,"1c4cd29d85424305b0f9b0b16b730a153e36fd0dd80f1e66a0f2f120c31caf7a")]
+        case .speechCPPNano:
+            subpath="sakasegawa/cohere-transcribe-2.0-nano-GGUF/resolve/4155e4a616703c5ca9c62e75b3fb73c12abaaecf/"
+            name="CohereSpeechCPPNano-v0.15.0-Q8"
+            files=[.init(Self.speechCPPNanoFilename,493_259_520,"5c697c255404e2dfc006c96500d34db677f2c750172065f5ff1ff3ce982fc672")]
         }
         remote=URL(string:"https://huggingface.co/"+subpath)!
         directory=FileManager.default.homeDirectoryForCurrentUser

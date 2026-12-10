@@ -14,6 +14,7 @@ import ForblazeCohere
     private let nanoModel=CohereNanoModel()
     private let fullModel=CohereModel(.full)
     private let speechCPPModel=CohereModel(.speechCPP)
+    private let speechCPPNanoModel=CohereModel(.speechCPPNano)
     let clock=MonotonicSessionClock()
     let focus:AXFocusService
     let dictionary=FileDictionaryStore()
@@ -36,11 +37,12 @@ import ForblazeCohere
     init() {
         focus=AXFocusService(diagnostics:diagnostics)
         let nanoModel=self.nanoModel,fullModel=self.fullModel
-        let speechCPPModel=self.speechCPPModel
+        let speechCPPModel=self.speechCPPModel,speechCPPNanoModel=self.speechCPPNanoModel
         speech=DictationSpeechService(clock:clock,diagnostics:diagnostics,
                                      cohereTranscribe:{try await nanoModel.transcribe($0)},
                                      cohereFullTranscribe:{try await fullModel.transcribe($0)},
-                                     cohereSpeechCPPTranscribe:{try await speechCPPModel.transcribe($0)})
+                                     cohereSpeechCPPTranscribe:{try await speechCPPModel.transcribe($0)},
+                                     cohereSpeechCPPNanoTranscribe:{try await speechCPPNanoModel.transcribe($0)})
         let store=UserDefaultsSettingsStore(defaults:UserDefaults.standard)
         let jev=JevConfiguration.load(developmentFile:Bundle.main.object(forInfoDictionaryKey:"ForblazeEnvironmentFile") as? String)
         input=LiveInputSession(focus:focus,dictionary:dictionary,sink:CGEventTextSink(focus:focus,clock:clock),clock:clock,punctuationService:jev.map {JevPunctuationService(configuration:$0,log:JevUsageLog())},clipboard:SystemClipboardWriter(),diagnostics:diagnostics)
@@ -86,6 +88,7 @@ import ForblazeCohere
         nanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereNano) }
         fullModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereFull) }
         speechCPPModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereSpeechCPP) }
+        speechCPPNanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereSpeechCPPNano) }
         settingsModel.onDownloadModel={ [weak self] in self?.selectedCohereModel?.download() }
         speech.onLevel={ [weak model] in model?.level=$0 }
         speech.onProgress={ [weak model] in model?.modelProgress=$0 }
@@ -109,11 +112,14 @@ import ForblazeCohere
         case .cohereNano:nanoModel
         case .cohereFull:fullModel
         case .cohereSpeechCPP:speechCPPModel
+        case .cohereSpeechCPPNano:speechCPPNanoModel
         }
     }
     private func applySpeechSettings() {
         let preferences=settings.current
-        speechCPPModel.useCleanTranscript=preferences?.speechCPPCleanTranscript ?? false
+        let cleanTranscript=preferences?.speechCPPCleanTranscript ?? false
+        speechCPPModel.useCleanTranscript=cleanTranscript
+        speechCPPNanoModel.useCleanTranscript=cleanTranscript
         let engine=preferences?.speechEngine ?? .apple
         guard permissions.speechEngine != engine else {return}
         speech.selectEngine(engine)
@@ -187,7 +193,7 @@ import ForblazeCohere
             refreshTask?.cancel();await refreshTask?.value
             await session.shutdown();composition.restoreOutputVolume()
             await speech.closePreparation();await nanoModel.close();await fullModel.close()
-            await speechCPPModel.close()
+            await speechCPPModel.close();await speechCPPNanoModel.close()
             trigger.stop();await diagnostics.close();NSApplication.shared.reply(toApplicationShouldTerminate:true)
         }
     }

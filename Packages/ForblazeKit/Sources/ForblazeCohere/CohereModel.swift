@@ -5,7 +5,7 @@ import Foundation
 public typealias CohereNanoModel = CohereModel
 
 @MainActor public final class CohereModel {
-    public enum Variant:Sendable {case nano, full, speechCPP}
+    public enum Variant:Sendable {case nano, full, speechCPP, speechCPPNano}
     public private(set) var status:ModelStatus = .missing {
         didSet {if status != oldValue {onChange?()}}
     }
@@ -23,9 +23,10 @@ public typealias CohereNanoModel = CohereModel
         switch variant {
         case .nano, .full:
             recognizer=CohereRecognizer(variant:variant)
-        case .speechCPP:
+        case .speechCPP, .speechCPPNano:
             let executable=speechCPPExecutable ?? Bundle.main.url(forAuxiliaryExecutable:"speech")
-            recognizer=SpeechCPPRecognizer(executable:executable)
+            let filename=variant == .speechCPPNano ? CohereModelAssets.speechCPPNanoFilename : CohereModelAssets.speechCPPFilename
+            recognizer=SpeechCPPRecognizer(executable:executable,modelFilename:filename)
         }
     }
 

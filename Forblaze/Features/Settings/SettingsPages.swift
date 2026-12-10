@@ -10,9 +10,10 @@ import ForblazeCore
                 SettingsRow(title:"使用するモデル",detail:engineDetail) {
                     Picker("使用するモデル",selection:$model.speechEngine) {
                         Text("Apple").tag(SpeechEngine.apple)
+                        Text("Cohere Transcribe 2 Nano（speech.cpp）").tag(SpeechEngine.cohereSpeechCPPNano)
+                        Text("Cohere Transcribe 2（speech.cpp）").tag(SpeechEngine.cohereSpeechCPP)
                         Text("Cohere Transcribe 2 Nano").tag(SpeechEngine.cohereNano)
                         Text("Cohere Transcribe 2（通常版）").tag(SpeechEngine.cohereFull)
-                        Text("Cohere Transcribe 2（speech.cpp）").tag(SpeechEngine.cohereSpeechCPP)
                     }.labelsHidden().accessibilityIdentifier("speechEngine").disabled(!model.canEditOptions)
                 }
                 if model.speechEngine != .apple {
@@ -54,7 +55,7 @@ import ForblazeCore
                 }
             }
         }
-        if model.speechEngine == .cohereSpeechCPP {
+        if model.speechEngine.usesSpeechCPP {
             SettingsGroup(title:"文章の補正") {
                 SettingsCard {
                     SettingsToggleRow(title:"言いよどみや繰り返しを省く",detail:"録音停止後の確定文から「えー」などを省きます。",identifier:"speechCPPCleanTranscript",isOn:$model.speechCPPCleanTranscript)
@@ -96,6 +97,7 @@ import ForblazeCore
         case .cohereNano:"録音中も停止後も、NanoがこのMacで日本語を認識します。"
         case .cohereFull:"録音中はAppleで仮表示し、停止後は通常版が録音全体をこのMacで認識します。"
         case .cohereSpeechCPP:"録音中はAppleで仮表示し、停止後はspeech.cppで録音全体をこのMacで認識します。"
+        case .cohereSpeechCPPNano:"録音中はAppleで仮表示し、停止後はNanoをspeech.cppで実行して録音全体を認識します。"
         }
     }
     private var preparationDetail:String {
@@ -112,6 +114,7 @@ import ForblazeCore
             case .cohereNano: "約530 MBのモデルを初回に取得します。"
             case .cohereFull: "約4.26 GBのモデルを初回に取得します。"
             case .cohereSpeechCPP: "約2.29 GBのモデルを初回に取得します。"
+            case .cohereSpeechCPPNano: "約493 MBのモデルを初回に取得します。"
             }
         }
     }
