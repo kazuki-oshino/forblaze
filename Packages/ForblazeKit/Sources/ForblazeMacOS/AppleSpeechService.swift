@@ -46,7 +46,7 @@ public typealias AppleSpeechService = DictationSpeechService
         self.init(backend:NativeSpeechBackend(clock:clock,diagnostics:diagnostics),
                   nano:CohereNanoSpeechBackend(clock:clock,transcribe:cohereTranscribe),
                   full:cohereFullTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)},
-                  speechCPP:cohereSpeechCPPTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)})
+                  speechCPP:cohereSpeechCPPTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0,parallelPreview:true)})
     }
     init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil,full:(any SpeechBackend)?=nil,speechCPP:(any SpeechBackend)?=nil) {
         apple=backend;self.nano=nano;self.full=full;self.speechCPP=speechCPP

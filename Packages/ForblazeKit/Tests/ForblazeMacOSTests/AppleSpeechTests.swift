@@ -55,6 +55,28 @@ import ForblazeApplication
         #expect(planner.plan(final)==TextEdit(deleteCount:8,insertion:"全文の確定です。"))
     }
 
+    @Test(arguments:[ApplePreviewTranscript.Source.dictation,.fast])
+    func firstRecognizableTextKeepsTheSameSourceForTheSession(winner:ApplePreviewTranscript.Source) throws {
+        let session=SessionID(),edit=SegmentID()
+        var preview=ApplePreviewTranscript(segment:edit)
+        let other:ApplePreviewTranscript.Source=winner == .dictation ? .fast : .dictation
+        func raw(_ text:String,range:AudioRange = .init(0,1),final:Bool=false) -> RecognitionResult {
+            .init(session:session,segment:SegmentID(),range:range,text:text,isFinal:final)
+        }
+        let punctuation=preview.append(raw(" … "),from:other)
+        let first=preview.append(raw("先に見えた"),from:winner)
+        let late=preview.append(raw("後から届いた",final:true),from:other)
+        let cleared=preview.append(raw("",range:.init(0,2)),from:winner)
+        #expect(punctuation==nil)
+        #expect(first?.text=="先に見えた")
+        #expect(late==nil)
+        #expect(cleared?.text=="")
+        _=preview.append(raw("最初。",range:.init(0,2),final:true),from:winner)
+        let continued=preview.append(raw("続き。",range:.init(2,3)),from:winner)
+        let next=try #require(continued)
+        #expect(next.text=="最初。続き。" && next.segment==edit && !next.isFinal)
+    }
+
     @Test func bufferSizeIsFixedBeforeAsynchronousPreparationAndWarmupRequiresOptIn() async throws {
         let backend=FakeSpeechBackend(),service=AppleSpeechService(backend:backend),gate=ControlledGate<Bool>()
         service.setPreparationAvailable(true)

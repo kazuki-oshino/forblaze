@@ -32,14 +32,20 @@ import ForblazeApplication
     private let clock:any SessionClock
     private let diagnostics:DiagnosticRecorder?
     private let fullTranscribe:(@Sendable ([Float]) async throws -> String)?
+    private let parallelPreview:Bool
     private var fullSegment=SegmentID()
     private var fullAudio:[Float]=[]
+    private var preview:ApplePreviewTranscript?
+    private var fastPreview:FastApplePreview?
+    private var dictationCancellation:Task<Void,Never>?
+    var previewSource:ApplePreviewTranscript.Source? {preview?.source}
     private var latency=SpeechLatencyTracker()
     private var latencySession:SessionID?
     init(clock:any SessionClock=MonotonicSessionClock(),diagnostics:DiagnosticRecorder?=nil,
          capture:any MicrophoneCapturing=MicrophoneCapture(),
-         fullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil) {
+         fullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil,parallelPreview:Bool=false) {
         self.clock=clock;self.diagnostics=diagnostics;self.capture=capture;self.fullTranscribe=fullTranscribe
+        self.parallelPreview=parallelPreview
         preparation=SpeechPreparationController(release:{ @MainActor resource in await resource.analyzer.cancelAndFinishNow() })
     }
     var onObservation:((SpeechObservation)->Void)?
@@ -61,7 +67,7 @@ import ForblazeApplication
     var finalizationLimit:Duration {.seconds(fullTranscribe == nil ? 5 : 180)}
     var resourceSnapshot:SpeechResourceSnapshot? {
         .init(rawAudioPeak:rawPeak.value,analyzerInputPeak:inputPeak.value,recognitionPeak:outputPeak.value,
-              audioStreams:(samples == nil ? 0 : 1)+(audioInput == nil ? 0 : 1),
+              audioStreams:(samples == nil ? 0 : 1)+(audioInput == nil ? 0 : 1)+(fastPreview?.audioStreams ?? 0),
               resultStreams:resultOutput == nil ? 0 : 1,captureRunning:capture.isRunning)
     }
     private var active:SessionID?
@@ -70,6 +76,7 @@ import ForblazeApplication
         latency=SpeechLatencyTracker();latencySession=session
         active=session
         fullSegment=SegmentID();fullAudio=[]
+        preview=fullTranscribe == nil ? nil : ApplePreviewTranscript(segment:fullSegment)
         let prepared=preparation.take(key:farField)
         let module=prepared?.module ?? ApplePermissionService.module(farField:farField);transcriber=module
         // takeした資源も、後続の準備失敗時には通常のcancelが解放する。
@@ -101,6 +108,13 @@ import ForblazeApplication
         else if let available=await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:[module]) {format=available}
         else {throw SessionFailure.audioDevice}
         try check()
+        if parallelPreview,preview != nil {
+            var segments=RecognitionSegments(session:session)
+            fastPreview=FastApplePreview(vocabulary:vocabulary) { [weak self] result in
+                try self?.receive(text:result.text,range:result.range,isFinal:result.isFinal,
+                                  session:session,source:.fast,segments:&segments)
+            }
+        }
         let worker=try AudioConversion(target:AudioFormatDescription(format))
         let recorder=try fullTranscribe == nil ? nil : AudioConversion.cohereRecording()
         let input=AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy:.bufferingOldest(32));audioInput=input.continuation
@@ -113,39 +127,11 @@ import ForblazeApplication
         try check()
         resultsTask=Task { [self] in
             var segments=RecognitionSegments(session:session)
-            var preview=ApplePreviewTranscript(segment:fullSegment)
             do {
                 for try await result in module.results {
-                    let emittedAt=clock.elapsed,received=AudioHostClock.now
                     guard !Task.isCancelled,active==session else {return}
-                    guard result.text.characters.count<=RetentionLimits.segmentCharacters else {throw SessionFailure.recognition}
-                    let range=AudioRange(CMTimeGetSeconds(result.range.start),CMTimeGetSeconds(CMTimeRangeGetEnd(result.range)))
-                    let segment:SegmentID
-                    switch segments.resolve(session:session,range:range,isFinal:result.isFinal) {
-                    case .duplicate:onObservation?(.init(.duplicate,range:range,isFinal:result.isFinal));continue
-                    case .invalid:onObservation?(.init(.rejectedRange,range:range,isFinal:result.isFinal));throw SessionFailure.recognition
-                    case .update(let id):segment=id;onObservation?(.init(.accepted,range:range,isFinal:result.isFinal))
-                    }
-                    if !result.text.characters.isEmpty {
-                        let ranges=result.text.runs.compactMap {run -> CMTimeRange? in run.audioTimeRange}
-                        let start=ranges.map {CMTimeGetSeconds($0.start)}.min()
-                        let end=ranges.map {CMTimeGetSeconds(CMTimeRangeGetEnd($0))}.max()
-                        latency.result(start:start,end:end,received:received,isFinal:result.isFinal)
-                    }
-                    let native=RecognitionResult(session:session,segment:segment,range:range,text:String(result.text.characters),isFinal:result.isFinal,emittedAt:emittedAt)
-                    let value:RecognitionResult
-                    if fullTranscribe != nil {
-                        guard accepting.isOpen,let next=preview.append(native) else {continue}
-                        value=next
-                    } else {value=native}
-                    switch output.continuation.yield(value) {
-                    case .enqueued(let remaining):outputPeak.observe(remainingCapacity:remaining)
-                    case .dropped:
-                        outputPeak.observe(remainingCapacity:0)
-                        onObservation?(.init(.outputOverflow));output.continuation.finish(throwing:SessionFailure.recognition);return
-                    case .terminated:break
-                    @unknown default:break
-                    }
+                    try receive(text:result.text,range:result.range,isFinal:result.isFinal,
+                                session:session,source:.dictation,segments:&segments)
                 }
                 onObservation?(.init(.resultsEnded))
                 if fullTranscribe==nil {output.continuation.finish()}
@@ -177,16 +163,19 @@ import ForblazeApplication
                         let level=(channel.reduce(Float(0)) {$0+$1*$1}/Float(channel.count)).squareRoot()
                         self?.onLevel?(level)
                     }
-                    let converted=try await worker.convert(frame)
+                    let converted=self?.previewSource == .fast ? nil : try await worker.convert(frame)
                     if let timing=frame.timing {
                         self?.latency.frame(captureStart:timing.captureStart,tapTime:timing.tapTime,duration:Double(frame.channels.first?.count ?? 0)/frame.sampleRate,conversionStart:conversionStart,conversionEnd:AudioHostClock.now,frameLength:frame.channels.first?.count,sampleRate:frame.sampleRate)
                     }
-                    if let converted {try send(converted)}
+                    if let converted,self?.previewSource != .fast {try send(converted)}
+                    if self?.previewSource != .dictation {self?.fastPreview?.feed(frame)}
                     if let recorder {try record(await recorder.convertMonoFloatSamples(frame))}
                 }
                 try Task.checkCancellation()
                 // noDataNowで保留された末尾も渡してから、認識器へ音声の終端を通知する。
-                for converted in try await worker.finish() {try send(converted)}
+                if self?.previewSource != .fast {
+                    for converted in try await worker.finish() {try send(converted)}
+                }
                 if let recorder {try record(await recorder.finishMonoFloatSamples())}
                 input.continuation.finish()
                 return pcm
@@ -200,11 +189,64 @@ import ForblazeApplication
         try check()
         return output.stream
     }
+
+    private func receive(text:AttributedString,range time:CMTimeRange,isFinal:Bool,session:SessionID,
+                         source:ApplePreviewTranscript.Source,segments:inout RecognitionSegments) throws {
+        let emittedAt=clock.elapsed,received=AudioHostClock.now
+        guard active==session,let output=resultOutput else {return}
+        guard previewSource == nil || previewSource==source else {return}
+        guard text.characters.count<=RetentionLimits.segmentCharacters else {throw SessionFailure.recognition}
+        let range=AudioRange(CMTimeGetSeconds(time.start),CMTimeGetSeconds(CMTimeRangeGetEnd(time)))
+        let segment:SegmentID
+        switch segments.resolve(session:session,range:range,isFinal:isFinal) {
+        case .duplicate:onObservation?(.init(.duplicate,range:range,isFinal:isFinal));return
+        case .invalid:onObservation?(.init(.rejectedRange,range:range,isFinal:isFinal));throw SessionFailure.recognition
+        case .update(let id):segment=id;onObservation?(.init(.accepted,range:range,isFinal:isFinal))
+        }
+        let native=RecognitionResult(session:session,segment:segment,range:range,text:String(text.characters),isFinal:isFinal,emittedAt:emittedAt)
+        let value:RecognitionResult
+        if preview != nil {
+            guard accepting.isOpen else {return}
+            let previous=previewSource
+            let next=parallelPreview ? preview?.append(native,from:source) : preview?.append(native)
+            guard let next else {return}
+            if parallelPreview,previous==nil {
+                switch source {
+                case .dictation:fastPreview?.cancel()
+                case .fast:stopDictationPreview()
+                }
+            }
+            value=next
+        } else {value=native}
+        if !text.characters.isEmpty {
+            let ranges=text.runs.compactMap {run -> CMTimeRange? in run.audioTimeRange}
+            let start=ranges.map {CMTimeGetSeconds($0.start)}.min()
+            let end=ranges.map {CMTimeGetSeconds(CMTimeRangeGetEnd($0))}.max()
+            latency.result(start:start,end:end,received:received,isFinal:isFinal)
+        }
+        switch output.yield(value) {
+        case .enqueued(let remaining):outputPeak.observe(remainingCapacity:remaining)
+        case .dropped:
+            outputPeak.observe(remainingCapacity:0)
+            onObservation?(.init(.outputOverflow));output.finish(throwing:SessionFailure.recognition)
+            throw SessionFailure.recognition
+        case .terminated:break
+        @unknown default:break
+        }
+    }
+
+    private func stopDictationPreview() {
+        guard dictationCancellation==nil,let analyzer else {return}
+        audioInput?.finish();audioInput=nil
+        resultsTask?.cancel()
+        dictationCancellation=Task {await analyzer.cancelAndFinishNow()}
+    }
+
     func startCapture(bufferSize:SpeechBufferSize) throws {
         guard let samples else {throw SessionFailure.audioDevice}
         try capture.start(bufferSize:bufferSize,gate:accepting,samples:samples,peak:rawPeak)
     }
-    func closeInput() {accepting.set(false)}
+    func closeInput() {accepting.set(false);fastPreview?.cancel()}
     func stopCapture() async {
         closeInput()
         capture.stop()
@@ -219,8 +261,8 @@ import ForblazeApplication
         if let fullTranscribe {
             guard let session=active,let resultOutput else {return}
             defer {resultOutput.finish()}
-            resultsTask?.cancel()
-            await analyzer?.cancelAndFinishNow()
+            stopDictationPreview()
+            await dictationCancellation?.value
             await resultsTask?.value
             try Task.checkCancellation()
             let audio=fullAudio
@@ -242,10 +284,13 @@ import ForblazeApplication
         progressTask?.cancel();await progressTask?.value;progressTask=nil
         conversionTask?.cancel();resultsTask?.cancel()
         samples?.finish();audioInput?.finish();resultOutput?.finish()
-        await analyzer?.cancelAndFinishNow()
+        if let dictationCancellation {await dictationCancellation.value}
+        else {await analyzer?.cancelAndFinishNow()}
+        await fastPreview?.waitForRelease()
         _=await conversionTask?.value;await resultsTask?.value
         conversionTask=nil;resultsTask=nil;analyzer=nil;transcriber=nil;resultOutput=nil
-        fullAudio=[]
+        audioInput=nil;samples=nil
+        fullAudio=[];preview=nil;fastPreview=nil;dictationCancellation=nil
         if let session=latencySession {
             diagnostics?.submit(LatencyDiagnostic(session:session.value,stage:.speech,samples:[.init(sequence:0,values:latency.values)]))
             latencySession=nil;latency=SpeechLatencyTracker()
