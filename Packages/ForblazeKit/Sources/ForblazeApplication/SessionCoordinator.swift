@@ -38,6 +38,7 @@ import ForblazeCore
         send(.toggle(SessionID()))
     }
     public func send(_ event: SessionEvent) {
+        if case .finishOnManualInput = event { input?.noteManualInput() }
         let previous=state
         let effects = state.handle(event)
         input?.update(state)

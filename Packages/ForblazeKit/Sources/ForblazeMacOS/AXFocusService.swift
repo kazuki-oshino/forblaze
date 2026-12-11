@@ -309,7 +309,9 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         }
         guard await authorized(),let element=await currentElement() else {return stopped()}
         guard access.canSelectText(in:element) else {editProgress.reason = .unsupported;return report(.unavailable)}
-        guard var state=await read(element,recheck:false) else {return report(.unavailable)}
+        guard var state=await read(element,recheck:false) else {
+            return change.expectedCaretUTF16 == nil ? report(.unavailable) : stopped()
+        }
         var candidate=LocalizedTextPlan(change:change,state:state)
         // 直前の文字発行の反映だけを有限回待つ。
         for _ in 0..<5 where candidate==nil {
@@ -320,6 +322,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard let plan=candidate else {editProgress.reason = .textMismatch;return stopped()}
         guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
         guard actual.matches(plan.original) else {editProgress.reason = .textMismatch;return stopped()}
+        if change.dictationBounds != nil, plan.original.value.utf16.elementsEqual(plan.replaced.value.utf16) {
+            editProgress.stage = .finished
+            return report(.applied)
+        }
         // 選択を一度でも変更した後は、Backspace経路へ戻さない。
         editProgress.stage = .selection
         guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
@@ -332,6 +338,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         for attempt in 0..<6 {
             guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
             if actual.matches(plan.replaced) {
+                if plan.restored.selection == plan.replaced.selection {
+                    editProgress.stage = .finished
+                    return report(.applied)
+                }
                 editProgress.stage = .restoration
                 guard await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
                 guard fresh.matches(plan.replaced) else {editProgress.reason = .textMismatch;return stopped()}
@@ -370,6 +380,11 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         return await read(preparing:true)
     }
     public func read() async -> FocusSnapshot {await read(preparing:false)}
+    public func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? {
+        guard let state = await captureTextState(context: context),
+              let selection = Range(state.selection, in: state.value) else { return nil }
+        return .init(before: String(state.value[..<selection.lowerBound]), after: String(state.value[selection.upperBound...]))
+    }
     func captureTextState(context:InjectionContext) async -> AccessibleTextState? {
         guard isCurrent(context) else {return nil}
         return await probe.textState(for:context.target)

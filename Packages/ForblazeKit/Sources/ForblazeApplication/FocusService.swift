@@ -12,9 +12,11 @@ public struct FocusSnapshot: Equatable, Sendable {
     var onChange: ((FocusSnapshot)->Void)? {get set}
     func prepare() async -> FocusSnapshot
     func read() async -> FocusSnapshot
+    func dictationBounds(in context: InjectionContext) async -> DictationTextBounds?
     func start()
     func stop() async
 }
 extension FocusService {
+    public func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? { nil }
     public func prepare() async -> FocusSnapshot {await read()}
 }

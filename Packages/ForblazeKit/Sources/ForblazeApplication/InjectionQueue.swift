@@ -3,6 +3,7 @@ public struct InjectionContext:Sendable {
     public let session:SessionID
     public let epoch:TargetEpoch
     public let target:TargetID
+    public fileprivate(set) var finalRevision: (expectedTail: String, caretOffsetUTF16: Int)?
     public let finalTextOnly:Bool
     public init(session:SessionID,epoch:TargetEpoch,target:TargetID,finalTextOnly:Bool=false) {
         self.session=session;self.epoch=epoch;self.target=target;self.finalTextOnly=finalTextOnly
@@ -69,6 +70,7 @@ public struct TextIssueTiming:Sendable {
         self.policy=policy
         metrics=diagnostics.map {InputLatencyMetrics(diagnostics:$0,session:context.session)}
     }
+    private var committedUTF16 = 0
     private var draining=false
     private var revision:UInt64=0
     private var worker:Task<Void,Never>?
@@ -139,20 +141,30 @@ public struct TextIssueTiming:Sendable {
                     } else {
                         let startedAt=clock.elapsed
                         let previousIssueEnd=lastIssueAt
-                        acknowledgment=await sink.send(edit,context:context,permit:{ [weak self] in
+                        var destination = context
+                        if value.content.flushesWaiting, edit.deleteCount > 0 {
+                            let issued = value.id == nil ? editablePlanner.issued : planner.issued
+                            destination.finalRevision = (String(issued.suffix(edit.deleteCount)), committedUTF16 + issued.utf16.count)
+                        }
+                        acknowledgment=await sink.send(edit,context:destination,permit:{ [weak self] in
                             guard let self else {return false}
                             return !Task.isCancelled && self.revision==generation && self.allows()
                         })
                         lastIssueAt=clock.elapsed
                         metrics?.record(enqueuedAt:value.enqueuedAt,receivedAt:value.receivedAt,handoff:value.handoff,startedAt:startedAt,finishedAt:clock.elapsed,
                                         previousIssueEnd:previousIssueEnd,waitStart:waitStart,deadline:deadline,waitEnd:waitEnd,
-                                        deleted:acknowledgment.deleted-acknowledgment.preservedSuffixCount,inserted:acknowledgment.inserted.count-acknowledgment.preservedSuffixCount,completed:acknowledgment.completed,timing:acknowledgment.timing,isFinal:value.isFinal,preserved:acknowledgment.preservedSuffixCount,localized:acknowledgment.localizedDiagnostic,eligibility:assessment.eligibility)
+                                        deleted:acknowledgment.deleted-acknowledgment.preservedSuffixCount,inserted:acknowledgment.inserted.count-acknowledgment.preservedSuffixCount,completed:acknowledgment.completed,timing:acknowledgment.timing,isFinal:value.isFinal,preserved:acknowledgment.preservedSuffixCount,localized:acknowledgment.localizedDiagnostic,eligibility:destination.finalRevision != nil && acknowledgment.localizedDiagnostic?.attempted == true ? .eligible : assessment.eligibility)
                     }
                     // 取消直前までに発行済みの文字も、コピー用の記録へ反映する。
                     onAcknowledgment?(acknowledgment)
                     guard !Task.isCancelled,revision==generation,allows() else {break}
                     switch value.content {
-                    case .segment(let value):planner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
+                    case .segment(let value):
+                        if value.isFinal, acknowledgment.completed {
+                            let retained = planner.issued.dropLast(acknowledgment.deleted)
+                            committedUTF16 += retained.utf16.count + acknowledgment.inserted.utf16.count
+                        }
+                        planner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
                     case .editable(let value):editablePlanner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
                     }
                     if !acknowledgment.completed {fail();break}
@@ -178,6 +190,7 @@ public struct TextIssueTiming:Sendable {
     }
     private func fail() {invalidate();onFailure?()}
     public func invalidate() {
+        committedUTF16 = 0
         revision += 1;pending.removeAll();planner=InjectionPlanner();editablePlanner=EditableTextPlanner()
         delay?.cancel();worker?.cancel()
     }
@@ -188,7 +201,10 @@ public struct TextIssueTiming:Sendable {
     }
     public func discardIssuedPrefix(_ prefix:String)->Bool {
         guard worker==nil,pending.isEmpty,inFlight==nil,allows() else {return false}
-        return editablePlanner.discardIssuedPrefix(prefix)
+        let removed = editablePlanner.issued.prefix(prefix.count)
+        guard editablePlanner.discardIssuedPrefix(prefix) else { return false }
+        committedUTF16 += removed.utf16.count
+        return true
     }
     public func close() async {
         let task=worker;invalidate();await task?.value;worker=nil;delay=nil;inFlight=nil

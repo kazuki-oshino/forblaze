@@ -36,6 +36,22 @@ import ForblazeApplication
     func replace(_ value:StoredSettings) throws {self.value=value}
 }
 @MainActor struct AppCompositionTests {
+    @Test func manualEditingFinishesCohereOnceWhileFurtherKeysPassThrough() async {
+        let trigger = TriggerFake(), store = StoreFake()
+        store.value = .valid(.init(speechEngine: .cohereSpeechCPP))
+        let speech = SpeechFake()
+        let app = AppComposition(speech: speech, clock: ClockFake(), trigger: trigger, store: store)
+        trigger.onToggle?(.init(1))
+        await app.session.awaitPreparation()
+        trigger.onManualInput?()
+        #expect(app.session.state.phase == .finishing)
+        trigger.onManualInput?()
+        #expect(app.session.state.phase == .finishing)
+        await app.session.awaitFinalization()
+        await app.session.awaitCleanup()
+        #expect(app.session.state.phase == .idle && app.session.state.lastError == nil)
+    }
+
     @Test func customSoundsFollowOneRecordingCycleAndDoNotRepeatDuringCleanup() async {
         let app=AppComposition(speech:SpeechFake(),clock:ClockFake(),trigger:TriggerFake(),store:StoreFake())
         var cues:[RecordingSoundCue]=[];app.onSoundCue={cue,completion in cues.append(cue);completion()}

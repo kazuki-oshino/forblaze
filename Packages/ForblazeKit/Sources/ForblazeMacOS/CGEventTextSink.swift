@@ -47,6 +47,7 @@ enum UnicodeChunks {
     private let pasteboard:NSPasteboard
     private var costContext:InjectionContext?
     private var costs=LocalizedEditCosts()
+    private var insertionStartUTF16: Int?
     public convenience init(focus:any FocusService,clock:any SessionClock=MonotonicSessionClock()) {
         self.init(focus:focus,poster:NativeTextEventPoster(),clock:clock)
     }
@@ -54,14 +55,16 @@ enum UnicodeChunks {
         self.focus=focus;self.poster=poster;self.clock=clock;self.pasteboard=pasteboard
     }
     public func send(_ edit:TextEdit,context:InjectionContext,permit:@escaping @MainActor ()->Bool) async -> TextAcknowledgment {
-        if costContext?.session != context.session || costContext?.epoch != context.epoch || costContext?.target != context.target {
+        let axFocus=focus as? AXFocusService
+        let firstEdit = costContext?.session != context.session || costContext?.epoch != context.epoch || costContext?.target != context.target
+        if firstEdit {
             costContext=context;costs=LocalizedEditCosts()
+            insertionStartUTF16 = nil
         }
         guard edit.deleteCount>=0 else {return .init(deleted:0,inserted:"",completed:false)}
         var deleted=0,inserted=""
         var timing=TextIssueTiming()
         var localizedDiagnostic:LocalizedEditDiagnostic?
-        let axFocus=focus as? AXFocusService
         func acknowledgment(_ completed:Bool)->TextAcknowledgment {.init(deleted:deleted,inserted:inserted,completed:completed,timing:timing,localizedDiagnostic:localizedDiagnostic)}
         func ready() async -> TargetCapability? {
             guard permit(),!Task.isCancelled else {return nil}
@@ -90,24 +93,37 @@ enum UnicodeChunks {
             if pasted {inserted=edit.insertion}
             return acknowledgment(pasted)
         }
-        guard let chunks=UnicodeChunks.split(edit.insertion) else {return acknowledgment(false)}
-        if let change=edit.localized,!costs.shouldAttempt(change) {
+        var candidate = edit.localized
+        if let revision = context.finalRevision, let start = insertionStartUTF16 {
+            candidate = .init(expectedTail: revision.expectedTail,
+                              replacement: edit.localized?.replacement ?? edit.insertion,
+                              preservedSuffix: edit.localized?.preservedSuffix ?? "",
+                              expectedCaretUTF16: start + revision.caretOffsetUTF16)
+        } else if let change = candidate, change.dictationBounds == nil, !costs.shouldAttempt(change) {
             localizedDiagnostic = .init(stage:.validation,reason:costs.hasEvidence ? .unfavorableCost:.unmeasuredCost,fallbackAllowed:true,attempted:false)
+            candidate = nil
         }
-        if let change=edit.localized,costs.shouldAttempt(change),change.expectedTail.count==edit.deleteCount,change.replacement.utf16.count<=16,
+        if let change = candidate, change.expectedTail.count == edit.deleteCount,
            (change.replacement+change.preservedSuffix).utf16.elementsEqual(edit.insertion.utf16),
            let replacer=focus as? any LocalizedTextReplacing {
             let start=clock.elapsed
-            // AXで範囲と本文を照合し、通常と同じマーカー付きキーイベントを1単位だけ発行する。
-            let report=await replacer.replaceReporting(change,context:context,permit:permit,emit:{ [poster,clock] in
-                guard permit(),!Task.isCancelled else {return false}
-                let began=clock.elapsed
-                let posted=poster.post(change.replacement.isEmpty ? .backspace:.unicode(change.replacement))
-                timing.eventPost += clock.elapsed-began
-                return posted
+            var restoreClipboard: (() -> Void)?
+            let report=await replacer.replaceReporting(change,context:context,permit:permit,emit:{
+                guard permit(), !Task.isCancelled else { return false }
+                if change.replacement.utf16.count > 16 {
+                    guard let restore = self.stageForPaste(change.replacement) else { return false }
+                    restoreClipboard = restore
+                    return post(.paste(context.target.process))
+                }
+                return post(change.replacement.isEmpty ? .backspace : .unicode(change.replacement))
             })
+            // 本文の読み戻しに成功すれば、入力先は貼り付け内容を取得済み。
+            if restoreClipboard != nil, report.outcome == .stopped(issued: true) {
+                try? await clock.sleep(for: .milliseconds(150))
+            }
+            restoreClipboard?()
             localizedDiagnostic=report.diagnostic
-            if report.outcome == .applied {costs.recordLocalized(milliseconds:milliseconds(clock.elapsed-start))}
+            if report.outcome == .applied, change.expectedCaretUTF16 == nil {costs.recordLocalized(milliseconds:milliseconds(clock.elapsed-start))}
             timing.rangeEdit += max(.zero,clock.elapsed-start-timing.eventPost)
             switch report.outcome {
             case .unavailable:break
@@ -116,9 +132,14 @@ enum UnicodeChunks {
             case .stopped(issued:false):return acknowledgment(false)
             }
         }
+        guard edit.localized?.dictationBounds == nil else { return acknowledgment(false) }
+        guard let chunks=UnicodeChunks.split(edit.insertion) else {return acknowledgment(false)}
         let ordinaryStart=clock.elapsed
         let recoveringFocus=edit.deleteCount+chunks.count>1 ? axFocus:nil
-        let original=await recoveringFocus?.captureTextState(context:context)
+        guard permit(), !Task.isCancelled else { return acknowledgment(false) }
+        let snapshotFocus = firstEdit ? axFocus : recoveringFocus
+        let original = await snapshotFocus?.captureTextState(context: context)
+        if firstEdit { insertionStartUTF16 = original?.selection.location }
         recoveringFocus?.ordinaryEditProgress={
             guard deleted>0 || !inserted.isEmpty else {return nil}
             return OrdinaryEditProgress(original:original,deleted:deleted,inserted:inserted)
@@ -136,29 +157,34 @@ enum UnicodeChunks {
         return acknowledgment(true)
     }
     private func pasteFinalText(_ text:String,authorize:() async -> Bool,issue:()->Bool) async -> Bool {
+        guard await authorize(), let restore = stageForPaste(text) else { return false }
+        defer { restore() }
+        guard issue() else { return false }
+        try? await clock.sleep(for:.milliseconds(150))
+        return true
+    }
+    private func stageForPaste(_ text: String) -> (() -> Void)? {
         let originalChange=pasteboard.changeCount
         var saved:[NSPasteboardItem]=[]
         for item in pasteboard.pasteboardItems ?? [] {
             let copy=NSPasteboardItem()
             for type in item.types {
-                guard let data=item.data(forType:type),copy.setData(data,forType:type) else {return false}
+                guard let data=item.data(forType:type),copy.setData(data,forType:type) else {return nil}
             }
             saved.append(copy)
         }
-        guard await authorize(),pasteboard.changeCount==originalChange else {return false}
+        guard pasteboard.changeCount==originalChange else {return nil}
         pasteboard.clearContents()
         let staged=pasteboard.setString(text,forType:.string)
         let stagedChange=pasteboard.changeCount
-        defer {
+        let restore = { [pasteboard] in
             if pasteboard.changeCount==stagedChange {
                 pasteboard.clearContents()
                 if !saved.isEmpty {_=pasteboard.writeObjects(saved)}
             }
         }
-        guard staged,issue() else {return false}
-        // 貼り付け先が一時データを読むまで待ち、この間に行われた新しいコピーは保持する。
-        try? await clock.sleep(for:.milliseconds(150))
-        return true
+        guard staged else { restore(); return nil }
+        return restore
     }
     private func milliseconds(_ duration:Duration)->Double {
         Double(duration.components.seconds)*1000+Double(duration.components.attoseconds)/1_000_000_000_000_000

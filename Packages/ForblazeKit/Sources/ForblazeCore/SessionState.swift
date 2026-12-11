@@ -17,7 +17,7 @@ public enum SessionEvent: Sendable {
     case toggle(SessionID)
     case prepared(SessionID, TargetEpoch)
     case injectionFailed(SessionID)
-    case manualInput
+    case manualInput, finishOnManualInput
     case targetChanged(TargetEpoch, issue: TargetIssue = .changed)
     case failed(SessionID, SessionFailure)
     case finalized(SessionID)
@@ -29,6 +29,7 @@ public enum SessionEffect: Equatable, Sendable {
     case prepare(SessionID), finish(SessionID), cancel(SessionID)
 }
 public struct SessionState: Equatable, Sendable {
+    public private(set) var finishingAfterManualInput = false
     public private(set) var phase: SessionPhase = .idle
     public private(set) var permission: InputPermission = .closed
     public private(set) var session: SessionID?
@@ -67,6 +68,12 @@ public struct SessionState: Equatable, Sendable {
             guard session==id else {return []}
             if phase == .finishing {return stop(&self,error:.injection)}
             if phase == .listening {permission = .suspended;lastError = .injection;failurePhase = phase}
+        case .finishOnManualInput:
+            if phase == .finishing, finishingAfterManualInput { return [] }
+            guard phase == .listening, permission == .open, let session else { return stop(&self) }
+            finishingAfterManualInput = true
+            phase = .finishing
+            return [.finish(session)]
         case .manualInput:
             return stop(&self)
         case .targetChanged(let epoch, let issue):
@@ -84,6 +91,7 @@ public struct SessionState: Equatable, Sendable {
             return stop(&self)
         case .cleaned(let id):
             guard session == id, phase == .stopping else { return [] }
+            finishingAfterManualInput = false
             phase = .idle; permission = .closed; session = nil
         case .interrupt(let error): return stop(&self, error: error)
         }

@@ -1,8 +1,9 @@
+import AppKit
 import Foundation
 import Testing
 import Synchronization
 import ForblazeCore
-import ForblazeApplication
+@testable import ForblazeApplication
 @testable import ForblazeMacOS
 
 private final class RangeAccess:FocusAccessibilityAccess {
@@ -102,7 +103,134 @@ private final class LastMomentFocusProbe:FocusProbe {
     }
 }
 
+@MainActor private final class RangePoster: TextEventPoster {
+    let access: RangeAccess
+    let board: NSPasteboard
+    var calls: [TextStroke] = []
+    init(access: RangeAccess, board: NSPasteboard) { self.access = access; self.board = board }
+    func post(_ stroke: TextStroke) -> Bool {
+        calls.append(stroke)
+        switch stroke {
+        case .unicode(let text): return access.post(text)
+        case .paste: return board.string(forType: .string).map(access.post) ?? false
+        case .backspace:
+            access.state.withLock { state in
+                let text = state.text
+                if text.selection.length == 0, let caret = Range(text.selection, in: text.value)?.lowerBound,
+                   caret > text.value.startIndex {
+                    let removed = text.value.index(before: caret)..<caret
+                    state.text = .init(value: text.value, selection: NSRange(removed, in: text.value), selectedText: String(text.value[removed]))
+                }
+            }
+            return access.post("")
+        }
+    }
+}
+
 struct LocalizedReplacementTests {
+    enum ManualEdit: CaseIterable { case cursor, changedPreview, cleared, changedField, changedSurroundings, unsupported }
+
+    @MainActor @Test(arguments: ManualEdit.allCases)
+    func manualStopPublishesToTheOriginalDictationRange(edit: ManualEdit) async throws {
+        let before = edit == .cleared ? "" : "前の文🙂", after = edit == .cleared ? "" : "後ろの文"
+        let preview = "暫定の文章", final = edit == .changedPreview ? preview : "確定した文章"
+        let access = RangeAccess(text: before + after, caret: before.utf16.count)
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
+        let board = NSPasteboard.withUniqueName(), poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = LiveInputSession(focus: focus, dictionary: FileDictionaryStore(directory: directory), sink: sink, clock: clock)
+        input.capturesManualEditRange = { true }
+        let id = SessionID(), segment = SegmentID()
+        var state = SessionState()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id,epoch)); input.update(state)
+        func receive(_ text: String, final: Bool) {
+            input.receive(.init(session: id, segment: segment, range: .init(0,1), text: text, isFinal: final))
+        }
+        receive(preview, final: false)
+        await input.drain()
+        #expect(access.state.withLock { $0.text.value } == before + preview + after)
+        _ = state.handle(.finishOnManualInput); input.update(state)
+        receive("停止直後に遅れて届いた途中結果", final: false)
+        poster.calls.removeAll()
+        let cursor = before.utf16.count + 1
+        access.state.withLock {
+            var value = $0.text.value
+            switch edit {
+            case .cursor: break
+            case .changedPreview: value = before + "手で直して長さも変えた文" + after
+            case .changedField: $0.focused = 2
+            case .cleared: value = ""
+            case .changedSurroundings: value = "別の前置き" + preview + after
+            case .unsupported: $0.settable = false
+            }
+            $0.text = .init(value: value, selection: .init(location: min(cursor, value.utf16.count), length: 0), selectedText: "")
+        }
+        let original = access.state.withLock { $0.text }
+        receive(final, final: true)
+        do { try await input.publishFinalText() }
+        catch { #expect(edit == .changedField) }
+        if edit == .cursor || edit == .changedPreview {
+            #expect(poster.calls == [.unicode(final)])
+            #expect(access.state.withLock { $0.text.value } == before + final + after)
+            #expect(access.state.withLock { $0.text.selection.location } == cursor)
+        } else {
+            #expect(poster.calls.isEmpty)
+            #expect(access.state.withLock { $0.text.matches(original) })
+        }
+        await input.close()
+    }
+
+    @MainActor @Test(arguments: [false, true], [false, true])
+    func finalRevisionReplacesOnlyTheDictatedOccurrence(movedCaret: Bool, punctuation: Bool) async throws {
+        let preview = "録音の途中に表示された仮の文章です。"
+        let final = "停止後に認識した、内容の違う長い確定文です。"
+        let before = String(repeating: "既存の段落🙂", count: 80) + preview
+        let after = "後ろにある元の文章"
+        let access = RangeAccess(text: before + after, caret: before.utf16.count)
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: MonotonicSessionClock())
+        let snapshot = await focus.prepare()
+        let context = InjectionContext(session: SessionID(), epoch: snapshot.epoch, target: try #require(snapshot.target.id))
+        let board = NSPasteboard.withUniqueName()
+        _ = board.setString("元のコピー", forType: .string)
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, pasteboard: board)
+        let queue = InjectionQueue(sink: sink, clock: MonotonicSessionClock(), context: context, allows: { true })
+        let id = SegmentID()
+        let committed = "前の発話🇯🇵"
+        if punctuation {
+            queue.enqueue(EditableTextSnapshot(text: committed, isRecognitionFinal: true))
+            await queue.drain()
+            #expect(queue.discardIssuedPrefix(committed))
+            queue.enqueue(EditableTextSnapshot(text: preview))
+        } else {
+            queue.enqueue(SegmentText(id: SegmentID(), range: .init(0,1), text: committed, isFinal: true))
+            await queue.drain()
+            queue.enqueue(SegmentText(id: id, range: .init(1,2), text: preview, isFinal: false))
+        }
+        await queue.drain()
+        poster.calls.removeAll()
+        if movedCaret {
+            access.state.withLock {
+                $0.text = .init(value: $0.text.value, selection: NSRange(location: before.utf16.count, length: 0), selectedText: "")
+            }
+        }
+        if punctuation {
+            queue.enqueue(EditableTextSnapshot(text: final, isRecognitionFinal: true))
+        } else {
+            queue.enqueue(SegmentText(id: id, range: .init(1,2), text: final, isFinal: true))
+        }
+        await queue.drain()
+        #expect(poster.calls == (movedCaret ? [] : [.paste(context.target.process)]))
+        #expect(access.state.withLock { $0.text.value } == before + committed + (movedCaret ? preview : final) + after)
+        #expect(board.string(forType: .string) == "元のコピー")
+        await focus.stop()
+    }
+
     @MainActor @Test(arguments:[true,false])
     func temporaryAXFailureAfterSelectingStillPublishesTheReplacementOnce(missingText:Bool) async throws {
         let (access,change)=fixture()

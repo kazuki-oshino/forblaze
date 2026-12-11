@@ -12,13 +12,23 @@ public struct TextEdit: Equatable, Sendable {
     public let localized:LocalizedTextReplacement?
     public init(deleteCount:Int,insertion:String,localized:LocalizedTextReplacement?=nil) {self.deleteCount=deleteCount;self.insertion=insertion;self.localized=localized}
 }
-/// 入力先で発行済みの末尾を照合できるときだけ使う、共通接尾辞を残す置換。
+/// 音声入力開始時の選択範囲の外側。手動修正で範囲の長さが変わっても前後の文章を守る。
+public struct DictationTextBounds: Equatable, Sendable {
+    public let before: String
+    public let after: String
+    public init(before: String, after: String) { self.before = before; self.after = after }
+}
+/// 発行済みの末尾を入力先で照合し、必要な範囲だけ置換する。
 public struct LocalizedTextReplacement:Equatable,Sendable {
     public let expectedTail:String
     public let replacement:String
+    public let dictationBounds: DictationTextBounds?
+    public let expectedCaretUTF16: Int?
     public let preservedSuffix:String
     public var deleteCount:Int {expectedTail.count-preservedSuffix.count}
-    public init(expectedTail:String,replacement:String,preservedSuffix:String) {
+    public init(expectedTail:String,replacement:String,preservedSuffix:String,expectedCaretUTF16: Int? = nil, dictationBounds: DictationTextBounds? = nil) {
+        self.dictationBounds = dictationBounds
+        self.expectedCaretUTF16 = expectedCaretUTF16
         self.expectedTail=expectedTail;self.replacement=replacement;self.preservedSuffix=preservedSuffix
     }
 }
