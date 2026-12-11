@@ -63,6 +63,7 @@ import ForblazeApplication
         case .recognition:return "音声認識が終了しました"
         case .cleanup:return "終了処理が完了していません"
         case .interrupted:return "中断しました。キー操作で再開できます"
+        case .replacementUnconfirmed:return nil
         case .injection:return "文字入力に失敗しました。入力位置を確認してください"
         }
     }

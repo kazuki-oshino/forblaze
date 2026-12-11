@@ -17,6 +17,15 @@ public struct TextAcknowledgment: Sendable {
     /// 論理的な末尾更新には含むが、実際には削除・再入力せず残した文字数。
     public let preservedSuffixCount:Int
     public let localizedDiagnostic:LocalizedEditDiagnostic?
+    var injectionFailure: SessionFailure {
+        guard let diagnostic = localizedDiagnostic else { return .injection }
+        if diagnostic.reason == .fieldCleared { return .replacementUnconfirmed }
+        if diagnostic.issued,
+           diagnostic.stage == .replacementReadback, diagnostic.reason == .timeout {
+            return .replacementUnconfirmed
+        }
+        return .injection
+    }
     public init(deleted:Int,inserted:String,completed:Bool,timing:TextIssueTiming?=nil,preservedSuffixCount:Int=0,localizedDiagnostic:LocalizedEditDiagnostic?=nil) {
         self.deleted=deleted;self.inserted=inserted;self.completed=completed;self.timing=timing
         self.localizedDiagnostic=localizedDiagnostic
@@ -59,7 +68,7 @@ public struct TextIssueTiming:Sendable {
     private let context:InjectionContext
     private let metrics:InputLatencyMetrics?
     private let policy:InputPresentationPolicy
-    public var onFailure:(()->Void)?
+    public var onFailure:((SessionFailure)->Void)?
     public var onAcknowledgment:((TextAcknowledgment)->Void)?
     public private(set) var planner=InjectionPlanner()
     public private(set) var editablePlanner=EditableTextPlanner()
@@ -167,7 +176,10 @@ public struct TextIssueTiming:Sendable {
                         planner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
                     case .editable(let value):editablePlanner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
                     }
-                    if !acknowledgment.completed {fail();break}
+                    if !acknowledgment.completed {
+                        fail(value.content.flushesWaiting ? acknowledgment.injectionFailure : .injection)
+                        break
+                    }
                 } else if case .segment(let segment)=value.content,segment.range.end>planner.finalizedEnd {fail();break}
                 inFlight=nil
             }
@@ -188,7 +200,7 @@ public struct TextIssueTiming:Sendable {
         case .editable(let value):editablePlanner.planWithAssessment(value)
         }
     }
-    private func fail() {invalidate();onFailure?()}
+    private func fail(_ reason: SessionFailure = .injection) {invalidate();onFailure?(reason)}
     public func invalidate() {
         committedUTF16 = 0
         revision += 1;pending.removeAll();planner=InjectionPlanner();editablePlanner=EditableTextPlanner()

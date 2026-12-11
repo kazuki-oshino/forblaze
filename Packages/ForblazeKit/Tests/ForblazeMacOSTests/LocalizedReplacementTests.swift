@@ -268,6 +268,23 @@ struct LocalizedReplacementTests {
         let target=try #require(await probe.read(process:1).id)
         return await probe.replace(change,target:target,authorize:{access.state.withLock {$0.authorized}},emit:{emit ? access.post(change.replacement):true})
     }
+    @Test(arguments: [false, true])
+    func reportsAnEmptyFieldBeforeOrAfterIssuingTheReplacement(afterIssue: Bool) async throws {
+        let (access, change) = fixture()
+        @Sendable func clearField() {
+            access.state.withLock { $0.text = .init(value: "", selection: .init(location: 0, length: 0), selectedText: "") }
+        }
+        if !afterIssue { clearField() }
+        let probe = NativeFocusProbe(access: access, waitForEdit: {})
+        let target = try #require(await probe.read(process: 1).id)
+        let report = await probe.replaceReporting(change, target: target, authorize: { true }, emit: {
+            clearField()
+            return true
+        })
+        #expect(report.outcome == .stopped(issued: afterIssue))
+        #expect(report.diagnostic.reason == .fieldCleared)
+    }
+
     @Test func changesOnlyTheMiddleAndRestoresTheOriginalInputPosition() async throws {
         let (access,change)=fixture()
         #expect(try await run(access,change) == .applied)

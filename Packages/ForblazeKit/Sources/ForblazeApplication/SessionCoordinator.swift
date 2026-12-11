@@ -27,7 +27,7 @@ import ForblazeCore
             guard let self,self.state.session==id else {return}
             self.send(.targetChanged(epoch,issue:issue))
         }
-        input?.onFailure={ [weak self] id in self?.send(.injectionFailed(id)) }
+        input?.onFailure={ [weak self] id,reason in self?.send(.injectionFailed(id,reason:reason)) }
         input?.onPreview={ [weak self] text in
             guard let self,self.state.permission == .open else {return}
             self.preview=text;self.onChange?(self.state)
@@ -185,7 +185,7 @@ import ForblazeCore
                 case .noneditable:diagnostics?.submit(.targetNoneditable)
                 case .protected:diagnostics?.submit(.targetProtected)
                 }
-            case .injection:diagnostics?.submit(.injectionFailed)
+            case .injection,.replacementUnconfirmed:diagnostics?.submit(.injectionFailed)
             case .audioDevice:diagnostics?.submit(.audioDevice)
             case .recognition:diagnostics?.submit(.recognitionFailed)
             case .finalizationTimeout:diagnostics?.submit(.finalizationTimeout,milliseconds:milliseconds(clock.elapsed-finishingTime))

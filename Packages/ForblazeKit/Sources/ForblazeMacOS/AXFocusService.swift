@@ -295,11 +295,16 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             editProgress.waits += 1
             do {try await waitForEdit();return true} catch {editProgress.reason = .cancelled;return false}
         }
+        func mismatchReason(_ state: AccessibleTextState) -> LocalizedEditDiagnostic.Reason {
+            if !change.expectedTail.isEmpty, state.value.isEmpty, state.selection == NSRange(location: 0, length: 0),
+               state.selectedText.isEmpty { return .fieldCleared }
+            return .textMismatch
+        }
         func confirmSelection(from previous:AccessibleTextState,to expected:AccessibleTextState) async -> Bool {
             for attempt in 0..<6 {
                 guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return false}
                 if actual.matches(expected) {return true}
-                guard actual.value.utf16.elementsEqual(expected.value.utf16) else {editProgress.reason = .textMismatch;return false}
+                guard actual.value.utf16.elementsEqual(expected.value.utf16) else {editProgress.reason = mismatchReason(actual);return false}
                 guard actual.selection==previous.selection || actual.selection==expected.selection,
                       actual.selectedText.utf16.elementsEqual(previous.selectedText.utf16) || actual.selectedText.utf16.elementsEqual(expected.selectedText.utf16) else {editProgress.reason = .selectionMismatch;return false}
                 guard attempt<5 else {editProgress.reason = .timeout;return false}
@@ -319,9 +324,9 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             guard await wait(),await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
             state=fresh;candidate=LocalizedTextPlan(change:change,state:state)
         }
-        guard let plan=candidate else {editProgress.reason = .textMismatch;return stopped()}
+        guard let plan=candidate else {editProgress.reason = mismatchReason(state);return stopped()}
         guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
-        guard actual.matches(plan.original) else {editProgress.reason = .textMismatch;return stopped()}
+        guard actual.matches(plan.original) else {editProgress.reason = mismatchReason(actual);return stopped()}
         if change.dictationBounds != nil, plan.original.value.utf16.elementsEqual(plan.replaced.value.utf16) {
             editProgress.stage = .finished
             return report(.applied)
@@ -344,14 +349,14 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
                 }
                 editProgress.stage = .restoration
                 guard await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
-                guard fresh.matches(plan.replaced) else {editProgress.reason = .textMismatch;return stopped()}
+                guard fresh.matches(plan.replaced) else {editProgress.reason = mismatchReason(fresh);return stopped()}
                 guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
                 guard access.select(plan.restored.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
                 editProgress.stage = .restorationReadback
                 guard await confirmSelection(from:plan.replaced,to:plan.restored) else {return stopped()}
                 editProgress.stage = .finished;return report(.applied)
             }
-            guard actual.matches(plan.selected) else {editProgress.reason = .textMismatch;return stopped()}
+            guard actual.matches(plan.selected) else {editProgress.reason = mismatchReason(actual);return stopped()}
             guard attempt<5 else {editProgress.reason = .timeout;return stopped()}
             guard await wait() else {return stopped()}
         }

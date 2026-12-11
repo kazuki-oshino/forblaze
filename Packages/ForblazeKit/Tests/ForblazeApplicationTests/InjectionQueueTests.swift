@@ -81,7 +81,7 @@ import ForblazeTestSupport
         q.enqueue(.init(id:id,range:.init(0,1),text:"確定",isFinal:true))
         await q.drain()
         #expect(sink.calls==[.init(deleteCount:0,insertion:"最初"),.init(deleteCount:2,insertion:"確定")])
-        sink.partial=true;var failed=false;q.onFailure={failed=true}
+        sink.partial=true;var failed=false;q.onFailure={ _ in failed=true }
         q.enqueue(.init(id:SegmentID(),range:.init(1,2),text:"次の区間",isFinal:true))
         await q.drain();#expect(failed && q.pendingCount==0)
         await q.close()

@@ -6,6 +6,7 @@ import ForblazeApplication
     var onChange:((FocusSnapshot)->Void)?
     var snapshot=FocusSnapshot(target:.init(id:nil,capability:.unavailable),epoch:.init(1))
     func read() async -> FocusSnapshot {snapshot}
+    func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? { .init(before: "", after: "") }
     func start() {}
     func stop() async {}
 }
@@ -15,9 +16,10 @@ private actor GuidanceDictionary:DictionaryStore {
 }
 @MainActor private final class GuidanceSink:TextSink {
     var calls=0
+    var diagnostic: LocalizedEditDiagnostic?
     func send(_ edit:TextEdit,context:InjectionContext,permit:@escaping @MainActor ()->Bool) async -> TextAcknowledgment {
         calls+=1
-        return .init(deleted:0,inserted:"",completed:false)
+        return .init(deleted:0,inserted:"",completed:false,localizedDiagnostic:diagnostic)
     }
 }
 @MainActor private final class GuidanceClipboard:ClipboardWriter {
@@ -43,6 +45,29 @@ private actor GuidanceDictionary:DictionaryStore {
 }
 
 @MainActor struct InputGuidanceTests {
+    @Test(arguments: [false, true], [LocalizedEditDiagnostic.Reason.timeout, .fieldCleared, .textMismatch])
+    func unconfirmedFinalReplacementClosesTheNotice(manual: Bool, reason: LocalizedEditDiagnostic.Reason) async throws {
+        let focus = GuidanceFocus(), sink = GuidanceSink(), trigger = TriggerFake(), store = StoreFake()
+        focus.snapshot = .init(target: .init(id: .init(process: 1, element: 1), capability: .editable), epoch: .init(1))
+        sink.diagnostic = .init(stage: .replacementReadback, reason: reason, issued: true)
+        store.value = .valid(.init(speechEngine: .cohereSpeechCPP))
+        let input = LiveInputSession(focus: focus, dictionary: GuidanceDictionary(), sink: sink, clock: ClockFake())
+        let app = AppComposition(speech: GuidanceSpeech(), clock: ClockFake(), trigger: trigger, store: store, input: input)
+        trigger.onToggle?(.init(1))
+        await app.session.awaitPreparation()
+        let session = try #require(app.session.state.session)
+        if manual { trigger.onManualInput?() } else { trigger.onToggle?(.init(1)) }
+        input.receive(.init(session: session, segment: SegmentID(), range: .init(0,1), text: "確定文", isFinal: true))
+        await app.session.awaitFinalization()
+        await app.session.awaitCleanup()
+        #expect(sink.calls == 1 && app.session.state.phase == .idle)
+        #expect((app.model.errorText == nil) == (reason != .textMismatch))
+        trigger.onToggle?(.init(1))
+        await app.session.awaitPreparation()
+        #expect(app.session.state.phase == .listening)
+        await app.session.shutdown()
+    }
+
     @Test func copyingAfterTheWarningUsesTheInterruptedRecognitionAndClearsOnRestart() async throws {
         let focus=GuidanceFocus(),speech=GuidanceSpeech(),clipboard=GuidanceClipboard()
         focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.editable),epoch:.init(1))

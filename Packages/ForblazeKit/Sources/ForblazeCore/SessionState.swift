@@ -10,13 +10,13 @@ public struct TargetEpoch: Equatable, Sendable {
 public enum SessionPhase: Equatable, Sendable { case idle, preparing, listening, finishing, stopping }
 public enum InputPermission: Equatable, Sendable { case closed, open, suspended }
 public enum SessionFailure: Error, Equatable, Sendable {
-    case preparation, recognition, cleanup, finalizationTimeout, permissionLost, audioDevice, recordingLimit, interrupted, injection
+    case preparation, recognition, cleanup, finalizationTimeout, permissionLost, audioDevice, recordingLimit, interrupted, injection, replacementUnconfirmed
     case target(TargetIssue)
 }
 public enum SessionEvent: Sendable {
     case toggle(SessionID)
     case prepared(SessionID, TargetEpoch)
-    case injectionFailed(SessionID)
+    case injectionFailed(SessionID, reason: SessionFailure = .injection)
     case manualInput, finishOnManualInput
     case targetChanged(TargetEpoch, issue: TargetIssue = .changed)
     case failed(SessionID, SessionFailure)
@@ -64,9 +64,9 @@ public struct SessionState: Equatable, Sendable {
         case .prepared(let id, let epoch):
             guard session == id, phase == .preparing else { return [] }
             self.epoch = epoch; phase = .listening; permission = .open
-        case .injectionFailed(let id):
+        case .injectionFailed(let id, let reason):
             guard session==id else {return []}
-            if phase == .finishing {return stop(&self,error:.injection)}
+            if phase == .finishing {return stop(&self,error:reason)}
             if phase == .listening {permission = .suspended;lastError = .injection;failurePhase = phase}
         case .finishOnManualInput:
             if phase == .finishing, finishingAfterManualInput { return [] }

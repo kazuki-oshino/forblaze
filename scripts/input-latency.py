@@ -21,7 +21,7 @@ SUMMARY_FIELDS={'localizedAttempts','localizedCompletions','localizedUnavailable
 SUMMARY_OPTIONAL={'localizedEligible','localizedCostSkipped','localizedBelowThreshold','localizedInsufficientSuffix','localizedReplacementTooLong'}
 FLAGS={'timelineValid','completed','isFinal','recognitionSource','localizedIssued','localizedFallback'}
 LOCALIZED_STAGES={1:'変更前照合',2:'選択設定',3:'選択確認',4:'文字発行',5:'置換確認',6:'カーソル復帰',7:'復帰確認',8:'完了'}
-LOCALIZED_REASONS={0:'なし',1:'未対応',2:'本文取得不可',3:'入力先変更',4:'取消・許可失効',5:'本文不一致',6:'選択不一致',7:'期限超過',8:'選択設定失敗',9:'発行拒否',10:'処理中',11:'費用未計測',12:'費用上の利益なし'}
+LOCALIZED_REASONS={0:'なし',1:'未対応',2:'本文取得不可',3:'入力先変更',4:'取消・許可失効',5:'本文不一致',6:'選択不一致',7:'期限超過',8:'選択設定失敗',9:'発行拒否',10:'処理中',11:'費用未計測',12:'費用上の利益なし',13:'入力欄が空になった'}
 
 def valid_number(value,maximum):
     return type(value) in (int,float) and math.isfinite(value) and 0<=value<=maximum

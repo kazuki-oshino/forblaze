@@ -32,7 +32,7 @@ import ForblazeCore
     public private(set) var dictionaryIssues:[DictionaryIssue]=[]
     public private(set) var recognitionVocabulary=RecognitionVocabulary()
     public var onTargetChanged:((SessionID,TargetEpoch,TargetIssue)->Void)?
-    public var onFailure:((SessionID)->Void)?
+    public var onFailure:((SessionID,SessionFailure)->Void)?
     private var transform=TextTransform {$0}
     private var queue:InjectionQueue?
     public var pendingCount:Int {queue?.pendingCount ?? 0}
@@ -91,7 +91,7 @@ import ForblazeCore
             guard let self else {return false}
             return self.context?.session==session && self.state.allows(session,context.epoch)
         },diagnostics:diagnostics,policy:policy)
-        queue?.onFailure={ [weak self] in self?.onFailure?(session) }
+        queue?.onFailure={ [weak self] reason in self?.onFailure?(session,reason) }
         queue?.onAcknowledgment={ [weak self] acknowledgment in
             guard let self else { return }
             if manualBounds != nil, acknowledgment.deleted > 0 || !acknowledgment.inserted.isEmpty {
@@ -108,7 +108,7 @@ import ForblazeCore
                 return self.context?.session==session && self.state.allows(session,context.epoch)
             },policy:policy,diagnostics:diagnostics)
             punctuation?.onPreview={ [weak self] in self?.onPreview?($0) }
-            punctuation?.onFailure={ [weak self] in self?.onFailure?(session) }
+            punctuation?.onFailure={ [weak self] in self?.onFailure?(session,.injection) }
         }
         return context.epoch
     }
@@ -127,14 +127,14 @@ import ForblazeCore
         let corrected:TransformedText?
         if punctuation != nil {corrected=transform.applyWithProtection(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters)}
         else {corrected=transform.apply(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters).map {TransformedText(text:$0)}}
-        guard let corrected else {onFailure?(result.session);return}
+        guard let corrected else {onFailure?(result.session,.injection);return}
         if state.finishingAfterManualInput {
             manualFinalText = corrected.text
             latestRecognitionText = corrected.text
             return
         }
         if let buffered=finalOnlyText {
-            guard buffered.count+corrected.text.count<=RetentionLimits.segmentCharacters*2 else {onFailure?(result.session);return}
+            guard buffered.count+corrected.text.count<=RetentionLimits.segmentCharacters*2 else {onFailure?(result.session,.injection);return}
             finalOnlyText=buffered+corrected.text
             if clipboard != nil,finalOnlyText?.isEmpty==false {latestRecognitionText=finalOnlyText}
             return
@@ -162,7 +162,7 @@ import ForblazeCore
                 return self.manualInputRevision == revision && self.state.allows(context.session, context.epoch)
             })
             if clipboardText != nil, result.completed || !result.inserted.isEmpty { clipboardText = text }
-            if !result.completed, result.localizedDiagnostic?.issued == true { throw SessionFailure.injection }
+            if !result.completed, result.localizedDiagnostic?.issued == true { throw result.injectionFailure }
             return
         }
         guard let text = finalOnlyText, !text.isEmpty else { return }

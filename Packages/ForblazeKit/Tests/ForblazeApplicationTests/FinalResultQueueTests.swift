@@ -39,7 +39,7 @@ import ForblazeTestSupport
         let sink=QueueSink(),clock=QueueClock(),pause=ControlledGate<Bool>()
         sink.pause=pause
         let queue=makeQueue(sink:sink,clock:clock)
-        var failed=false;queue.onFailure={failed=true}
+        var failed=false;queue.onFailure={ _ in failed=true }
         let session=SessionID();var segments=RecognitionSegments(session:session)
         // 実機ログの時間範囲と到着順。本文は合成文へ置き換える。
         let partialRange=AudioRange(0,9.84)
@@ -62,7 +62,7 @@ import ForblazeTestSupport
     @Test func queuedFinalsKeepTheirOrderWhileOnlyTheNewestPartialIsRetained() async {
         let sink=QueueSink(),pause=ControlledGate<Bool>();sink.pause=pause
         let queue=makeQueue(sink:sink,clock:QueueClock()),tail=SegmentID()
-        var failed=false;queue.onFailure={failed=true}
+        var failed=false;queue.onFailure={ _ in failed=true }
         queue.enqueue(.init(id:SegmentID(),range:.init(0,1),text:"甲",isFinal:true))
         _=await sink.started.next()
         queue.enqueue(.init(id:SegmentID(),range:.init(1,2),text:"乙",isFinal:true))
@@ -80,7 +80,7 @@ import ForblazeTestSupport
         let sink=QueueSink(),pause=ControlledGate<Bool>();sink.pause=pause
         var allowed=true,failed=false
         let queue=makeQueue(sink:sink,clock:QueueClock(),allows:{allowed})
-        queue.onFailure={failed=true}
+        queue.onFailure={ _ in failed=true }
         queue.enqueue(.init(id:SegmentID(),range:.init(0,1),text:"先頭",isFinal:true))
         _=await sink.started.next()
         for i in 1...3 {queue.enqueue(.init(id:SegmentID(),range:.init(Double(i),Double(i+1)),text:"追記",isFinal:true))}
@@ -91,7 +91,7 @@ import ForblazeTestSupport
 
     @Test func aDifferentSegmentCannotSkipAnUnfinalizedSegment() async {
         let queue=makeQueue(sink:QueueSink(),clock:QueueClock())
-        var failed=false;queue.onFailure={failed=true}
+        var failed=false;queue.onFailure={ _ in failed=true }
         queue.enqueue(.init(id:SegmentID(),range:.init(0,1),text:"未確定",isFinal:false))
         queue.enqueue(.init(id:SegmentID(),range:.init(1,2),text:"別区間",isFinal:true))
         #expect(failed && queue.pendingCount==0)
@@ -100,7 +100,7 @@ import ForblazeTestSupport
 
     @Test func finalBacklogIsBoundedAndOverflowStopsBeforePublishing() async {
         let sink=QueueSink(),queue=makeQueue(sink:sink,clock:QueueClock())
-        var failed=false;queue.onFailure={failed=true}
+        var failed=false;queue.onFailure={ _ in failed=true }
         for i in 0..<32 {queue.enqueue(.init(id:SegmentID(),range:.init(Double(i),Double(i+1)),text:"確定",isFinal:true))}
         #expect(!failed && queue.pendingCount==32)
         queue.enqueue(.init(id:SegmentID(),range:.init(32,33),text:"上限超過",isFinal:true))
