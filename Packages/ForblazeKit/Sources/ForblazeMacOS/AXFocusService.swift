@@ -317,14 +317,22 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard var state=await read(element,recheck:false) else {
             return change.expectedCaretUTF16 == nil ? report(.unavailable) : stopped()
         }
-        var candidate=LocalizedTextPlan(change:change,state:state)
+        var validationFailure = LocalizedEditDiagnostic.Reason.textMismatch
+        func validatedPlan(for state: AccessibleTextState) -> LocalizedTextPlan? {
+            do { return try LocalizedTextPlan(change: change, state: state) }
+            catch { validationFailure = error; return nil }
+        }
+        var candidate = validatedPlan(for: state)
         // 直前の文字発行の反映だけを有限回待つ。
         for _ in 0..<5 where candidate==nil {
             guard state.selection.length==0,state.selectedText.isEmpty else {editProgress.reason = .selectionMismatch;return stopped()}
             guard await wait(),await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
-            state=fresh;candidate=LocalizedTextPlan(change:change,state:state)
+            state=fresh;candidate=validatedPlan(for:state)
         }
-        guard let plan=candidate else {editProgress.reason = mismatchReason(state);return stopped()}
+        guard let plan=candidate else {
+            editProgress.reason = mismatchReason(state) == .fieldCleared ? .fieldCleared : validationFailure
+            return stopped()
+        }
         guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
         guard actual.matches(plan.original) else {editProgress.reason = mismatchReason(actual);return stopped()}
         if change.dictationBounds != nil, plan.original.value.utf16.elementsEqual(plan.replaced.value.utf16) {

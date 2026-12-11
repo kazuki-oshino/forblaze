@@ -257,6 +257,25 @@ struct LocalizedReplacementTests {
             #expect(report.diagnostic.issued==restoring)
         }
     }
+    @Test(arguments: [
+        ("別の前置き仮の文後ろ", nil as Int?, "dictationPrefixMismatch"),
+        ("前置き仮の文別の末尾", nil, "dictationSuffixMismatch"),
+        ("短い", nil, "dictationBoundsOverlap"),
+        ("前置き🙂仮の文後ろ", 100, "dictationSelectionInvalid"),
+    ])
+    func dictationRangeFailureReportsRejectedCondition(text: String, caret: Int?, reason: String) async throws {
+        let access = RangeAccess(text: text, caret: caret ?? text.utf16.count)
+        let probe = NativeFocusProbe(access: access, waitForEdit: {})
+        let target = try #require(await probe.read(process: 1).id)
+        let change = LocalizedTextReplacement(expectedTail: "仮の文", replacement: "確定文", preservedSuffix: "",
+                                              dictationBounds: .init(before: "前置き", after: "後ろ"))
+        let report = await probe.replaceReporting(change, target: target, authorize: { true }, emit: { access.post("確定文") })
+        #expect(report.outcome == .stopped(issued: false))
+        #expect(report.diagnostic.stage == .validation && report.diagnostic.waits == 5)
+        #expect(String(describing: report.diagnostic.reason) == reason)
+        #expect(access.state.withLock { $0.selections.isEmpty && $0.posts == 0 })
+    }
+
     private let suffix=String(repeating:"残す文章",count:22)
     private func fixture()->(RangeAccess,LocalizedTextReplacement) {
         let text="既存の文章：前半、"+suffix+"元からある後ろの文"
@@ -463,13 +482,13 @@ struct LocalizedReplacementTests {
         let tail=String(repeating:"👨‍👩‍👧‍👦が🇯🇵",count:12),before="元の文🙂"
         for (old,new) in [("、",""),("","。"),("👨‍👩‍👧‍👦","🙂")] {
             let original=before+old+tail+"後ろ"
-            let plan=try #require(LocalizedTextPlan(change:.init(expectedTail:old+tail,replacement:new,preservedSuffix:tail),state:.init(value:original,selection:NSRange(location:(before+old+tail).utf16.count,length:0),selectedText:"")))
+            let plan=try LocalizedTextPlan(change:.init(expectedTail:old+tail,replacement:new,preservedSuffix:tail),state:.init(value:original,selection:NSRange(location:(before+old+tail).utf16.count,length:0),selectedText:""))
             #expect(plan.restored.value==before+new+tail+"後ろ")
             #expect(plan.restored.selection.location==(before+new+tail).utf16.count)
         }
         let split="か\u{3099}"+tail
-        #expect(LocalizedTextPlan(change:.init(expectedTail:"\u{3099}"+tail,replacement:"。",preservedSuffix:tail),state:.init(value:split,selection:NSRange(location:split.utf16.count,length:0),selectedText:""))==nil)
+        #expect((try? LocalizedTextPlan(change:.init(expectedTail:"\u{3099}"+tail,replacement:"。",preservedSuffix:tail),state:.init(value:split,selection:NSRange(location:split.utf16.count,length:0),selectedText:"")))==nil)
         let maximum=String(repeating:"あ",count:LocalizedTextPlan.maximumUTF16-tail.utf16.count)+tail
-        #expect(LocalizedTextPlan(change:.init(expectedTail:tail,replacement:"追加",preservedSuffix:tail),state:.init(value:maximum,selection:NSRange(location:maximum.utf16.count,length:0),selectedText:""))==nil)
+        #expect((try? LocalizedTextPlan(change:.init(expectedTail:tail,replacement:"追加",preservedSuffix:tail),state:.init(value:maximum,selection:NSRange(location:maximum.utf16.count,length:0),selectedText:"")))==nil)
     }
 }

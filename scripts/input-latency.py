@@ -21,7 +21,10 @@ SUMMARY_FIELDS={'localizedAttempts','localizedCompletions','localizedUnavailable
 SUMMARY_OPTIONAL={'localizedEligible','localizedCostSkipped','localizedBelowThreshold','localizedInsufficientSuffix','localizedReplacementTooLong'}
 FLAGS={'timelineValid','completed','isFinal','recognitionSource','localizedIssued','localizedFallback'}
 LOCALIZED_STAGES={1:'変更前照合',2:'選択設定',3:'選択確認',4:'文字発行',5:'置換確認',6:'カーソル復帰',7:'復帰確認',8:'完了'}
-LOCALIZED_REASONS={0:'なし',1:'未対応',2:'本文取得不可',3:'入力先変更',4:'取消・許可失効',5:'本文不一致',6:'選択不一致',7:'期限超過',8:'選択設定失敗',9:'発行拒否',10:'処理中',11:'費用未計測',12:'費用上の利益なし',13:'入力欄が空になった'}
+LOCALIZED_REASONS={0:'なし',1:'未対応',2:'本文取得不可',3:'入力先変更',4:'取消・許可失効',5:'本文不一致',6:'選択不一致',7:'期限超過',8:'選択設定失敗',9:'発行拒否',10:'処理中',11:'費用未計測',12:'費用上の利益なし',13:'入力欄が空になった',
+                   14:'置換範囲の始点が終点を越えている',15:'置換範囲より前の文字が一致しない',16:'置換範囲より後の文字が一致しない',
+                   17:'置換範囲を文字列の位置に変換できない',18:'現在の選択範囲を文字列の位置に変換できない',
+                   19:'入力欄の長さが上限を超えている',20:'置換後の長さが上限を超える',21:'置換後の選択範囲を文字列の位置に変換できない'}
 
 def valid_number(value,maximum):
     return type(value) in (int,float) and math.isfinite(value) and 0<=value<=maximum

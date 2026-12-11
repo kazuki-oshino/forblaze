@@ -9,6 +9,15 @@ spec=importlib.util.spec_from_file_location('input_latency',Path(__file__).with_
 report=importlib.util.module_from_spec(spec);spec.loader.exec_module(report)
 
 class InputLatency(unittest.TestCase):
+    def test_reports_dictation_range_rejections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);session=str(uuid4());rows=self.records()
+            rows.append(self.details(session,'input',{'total':50,'queue':0,'issue':50},9.1))
+            rows.append(self.details(session,'inputFailures',{'total':50,'queue':0,'issue':50,'completed':0,'localizedStage':1,'localizedReason':15},9.2))
+            (root/'diagnostic-0.jsonl').write_text('\n'.join(map(json.dumps,rows)))
+            formatted=report.format_summary(report.read_summaries(root)[0])
+            self.assertIn('置換範囲より前の文字が一致しない',formatted)
+
     def test_reports_fast_failures_and_actual_audio_sizes_without_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);session=str(uuid4());rows=self.records()

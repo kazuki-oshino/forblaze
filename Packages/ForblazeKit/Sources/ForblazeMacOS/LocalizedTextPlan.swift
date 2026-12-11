@@ -62,25 +62,28 @@ struct LocalizedTextPlan:Sendable {
     let selected:AccessibleTextState
     let replaced:AccessibleTextState
     let restored:AccessibleTextState
-    init?(change:LocalizedTextReplacement,state:AccessibleTextState) {
+    init(change:LocalizedTextReplacement,state:AccessibleTextState) throws(LocalizedEditDiagnostic.Reason) {
         if let bounds = change.dictationBounds {
-            self.init(manual: change, bounds: bounds, state: state)
+            try self.init(dictation: change, bounds: bounds, state: state)
             return
         }
-        self.init(tail: change, state: state)
+        guard let plan = Self(tail: change, state: state) else { throw .textMismatch }
+        self = plan
     }
-    private init?(manual change: LocalizedTextReplacement, bounds: DictationTextBounds, state: AccessibleTextState) {
+    private init(dictation change: LocalizedTextReplacement, bounds: DictationTextBounds, state: AccessibleTextState) throws(LocalizedEditDiagnostic.Reason) {
         let units = state.value.utf16
         let start = bounds.before.utf16.count
         let end = units.count - bounds.after.utf16.count
-        guard start <= end, units.count <= Self.maximumUTF16,
-              units.starts(with: bounds.before.utf16), units.suffix(bounds.after.utf16.count).elementsEqual(bounds.after.utf16),
-              let region = Range(NSRange(location: start, length: end - start), in: state.value),
-              let caret = Range(state.selection, in: state.value) else { return nil }
+        guard start <= end else { throw .dictationBoundsOverlap }
+        guard units.count <= Self.maximumUTF16 else { throw .dictationInputTooLong }
+        guard units.starts(with: bounds.before.utf16) else { throw .dictationPrefixMismatch }
+        guard units.suffix(bounds.after.utf16.count).elementsEqual(bounds.after.utf16) else { throw .dictationSuffixMismatch }
+        guard let region = Range(NSRange(location: start, length: end - start), in: state.value) else { throw .dictationRangeInvalid }
+        guard let caret = Range(state.selection, in: state.value) else { throw .dictationSelectionInvalid }
         // 確定待ちに送信などで暫定文が消えた入力欄には再挿入しない。
-        guard !state.value.isEmpty || change.expectedTail.isEmpty else { return nil }
+        guard !state.value.isEmpty || change.expectedTail.isEmpty else { throw .textMismatch }
         let value = state.value.replacingCharacters(in: region, with: change.replacement)
-        guard value.utf16.count <= Self.maximumUTF16 else { return nil }
+        guard value.utf16.count <= Self.maximumUTF16 else { throw .dictationReplacementTooLong }
         let replacementEnd = start + change.replacement.utf16.count
         func mapped(_ index: String.Index) -> Int {
             if index < region.lowerBound { return index.utf16Offset(in: state.value) }
@@ -90,7 +93,7 @@ struct LocalizedTextPlan:Sendable {
         }
         let lower = mapped(caret.lowerBound), upper = mapped(caret.upperBound)
         let restoredRange = NSRange(location: lower, length: upper - lower)
-        guard let restoredSelection = Range(restoredRange, in: value) else { return nil }
+        guard let restoredSelection = Range(restoredRange, in: value) else { throw .dictationRestoredSelectionInvalid }
         original = state
         selected = .init(value: state.value, selection: NSRange(region, in: state.value), selectedText: String(state.value[region]))
         replaced = .init(value: value, selection: NSRange(location: replacementEnd, length: 0), selectedText: "")
