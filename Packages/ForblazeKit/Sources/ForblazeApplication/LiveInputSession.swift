@@ -11,15 +11,8 @@ import ForblazeCore
     private var clipboardText:String?
     private var latestRecognitionText:String?
     private var finalOnlyText:String?
-    private var manualPreview = ""
-    private var manualFinalText: String?
-    private var manualBounds: DictationTextBounds?
-    private var manualInputRevision = 0
-    private var lastPreviewIssue: Duration?
-    public var capturesManualEditRange: () -> Bool = { false }
-    func noteManualInput() {
-        if state.phase == .finishing, state.finishingAfterManualInput { manualInputRevision += 1 }
-    }
+    public var defersPublicationUntilStop: () -> Bool = { false }
+    private(set) var defersPublication = false
     private var recoveryText:String?
     public var hasRecoveryText:Bool {clipboard != nil && recoveryText != nil}
     private var punctuation:LivePunctuationSession?
@@ -51,14 +44,13 @@ import ForblazeCore
     }
     public func update(_ state:SessionState) {
         if state.phase == .preparing,self.state.phase != .preparing {recoveryText=nil}
-        if state.phase == .stopping,self.state.phase == .listening || self.state.phase == .finishing,
-           case .target=state.lastError,clipboard != nil {
-            let outstanding=queue?.interruptedText ?? ""
-            recoveryText=outstanding.isEmpty ? latestRecognitionText:outstanding
-        }
-        if state.finishingAfterManualInput, !self.state.finishingAfterManualInput {
-            manualPreview = queue?.planner.issued ?? ""
-            queue?.invalidate()
+        if state.phase == .stopping,self.state.phase == .listening || self.state.phase == .finishing,clipboard != nil {
+            if defersPublication, state.finishesForRecovery || state.lastError == .injection || state.lastError == .replacementUnconfirmed {
+                recoveryText = latestRecognitionText
+            } else if case .target=state.lastError {
+                let outstanding=queue?.interruptedText ?? ""
+                recoveryText=outstanding.isEmpty ? latestRecognitionText:outstanding
+            }
         }
         self.state=state
         if state.permission != .open {punctuation?.invalidate();queue?.invalidate()}
@@ -74,13 +66,11 @@ import ForblazeCore
         let target=await focus.prepare();try Task.checkCancellation()
         if let issue=target.inputIssue {throw SessionFailure.target(issue)}
         guard let id=target.target.id else {throw SessionFailure.target(.unavailable)}
-        if case .finalOnly=target.target.capability {finalOnlyText=""}
+        defersPublication = defersPublicationUntilStop()
+        if defersPublication {finalOnlyText=""}
+        else if case .finalOnly=target.target.capability {finalOnlyText=""}
         let context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:finalOnlyText != nil);self.context=context
         focus.start()
-        if capturesManualEditRange(), !context.finalTextOnly {
-            manualBounds = await focus.dictationBounds(in: context)
-            try Task.checkCancellation()
-        }
         let snapshot=try await dictionary.load();try Task.checkCancellation()
         guard self.context?.session==session else {throw CancellationError()}
         dictionaryIssues=snapshot.issues;transform=transformFactory(snapshot)
@@ -93,11 +83,7 @@ import ForblazeCore
         },diagnostics:diagnostics,policy:policy)
         queue?.onFailure={ [weak self] reason in self?.onFailure?(session,reason) }
         queue?.onAcknowledgment={ [weak self] acknowledgment in
-            guard let self else { return }
-            if manualBounds != nil, acknowledgment.deleted > 0 || !acknowledgment.inserted.isEmpty {
-                lastPreviewIssue = clock.elapsed
-            }
-            guard clipboardText != nil else { return }
+            guard let self, self.clipboardText != nil else { return }
             // 認識結果ではなく発行済みの差分を重ね、辞書・句読点補正と部分発行を含める。
             self.clipboardText?.removeLast(acknowledgment.deleted)
             self.clipboardText?.append(contentsOf:acknowledgment.inserted)
@@ -120,19 +106,16 @@ import ForblazeCore
         return target.epoch
     }
     public func receive(_ result:RecognitionResult) {
-        guard let context,state.allows(result.session,context.epoch),result.session==context.session else {return}
-        guard result.isFinal || (finalOnlyText == nil && !state.finishingAfterManualInput) else {return}
+        guard let context,result.session==context.session,state.session==result.session else {return}
+        let canSaveFinal = defersPublication && state.phase == .finishing && state.finishesForRecovery && result.isFinal
+        guard canSaveFinal || state.allows(result.session,context.epoch) else {return}
+        guard result.isFinal || finalOnlyText == nil else {return}
         let receivedAt=clock.elapsed
         let handoff=result.emittedAt.flatMap {$0<=receivedAt ? receivedAt-$0:nil}
         let corrected:TransformedText?
         if punctuation != nil {corrected=transform.applyWithProtection(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters)}
         else {corrected=transform.apply(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters).map {TransformedText(text:$0)}}
         guard let corrected else {onFailure?(result.session,.injection);return}
-        if state.finishingAfterManualInput {
-            manualFinalText = corrected.text
-            latestRecognitionText = corrected.text
-            return
-        }
         if let buffered=finalOnlyText {
             guard buffered.count+corrected.text.count<=RetentionLimits.segmentCharacters*2 else {onFailure?(result.session,.injection);return}
             finalOnlyText=buffered+corrected.text
@@ -145,27 +128,7 @@ import ForblazeCore
     }
     func publishFinalText() async throws {
         guard let context, state.phase == .finishing else { return }
-        if state.finishingAfterManualInput {
-            guard let text = manualFinalText, !text.isEmpty || !manualPreview.isEmpty, let bounds = manualBounds else { return }
-            manualFinalText = nil
-            await queue?.drain()
-            // 直前に発行した仮表示キーが、これから選択する範囲を上書きしないようにする。
-            if let lastPreviewIssue {
-                let remaining = lastPreviewIssue + .milliseconds(150) - clock.elapsed
-                if remaining > .zero { try await clock.sleep(for: remaining) }
-            }
-            _ = try await confirm()
-            let change = LocalizedTextReplacement(expectedTail: manualPreview, replacement: text, preservedSuffix: "", dictationBounds: bounds)
-            let revision = manualInputRevision
-            let result = await sink.send(.init(deleteCount: manualPreview.count, insertion: text, localized: change), context: context, permit: { [weak self] in
-                guard let self else { return false }
-                return self.manualInputRevision == revision && self.state.allows(context.session, context.epoch)
-            })
-            if clipboardText != nil, result.completed || !result.inserted.isEmpty { clipboardText = text }
-            if !result.completed, result.localizedDiagnostic?.issued == true { throw result.injectionFailure }
-            return
-        }
-        guard let text = finalOnlyText, !text.isEmpty else { return }
+        guard let text = finalOnlyText, !text.isEmpty, !state.finishesForRecovery else { return }
         _ = try await confirm()
         guard state.allows(context.session, context.epoch) else { return }
         finalOnlyText = ""
@@ -174,7 +137,7 @@ import ForblazeCore
     public func drain() async {await punctuation?.finish();await queue?.drain()}
     public func close() async {
         recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil;finalOnlyText=nil
-        manualBounds = nil; manualPreview = ""; manualFinalText = nil; lastPreviewIssue = nil
+        defersPublication = false
         context=nil;punctuation?.invalidate()
         await queue?.close();await punctuation?.close();punctuation=nil;queue=nil;transform=TextTransform {$0}
         await focus.stop()

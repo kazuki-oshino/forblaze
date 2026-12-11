@@ -11,17 +11,24 @@ import ForblazeApplication
     private let copyRecoveryCommand: () -> Bool
     private var recoveryAvailable=false
     private(set) var didCopyRecovery=false
+    private(set) var previewText=""
+    private(set) var showsCompactPreview=false
     init(toggle:@escaping () -> Void,copyRecovery:@escaping () -> Bool={false}) {
         toggleCommand=toggle;copyRecoveryCommand=copyRecovery
     }
-    func update(state:SessionState,canCopyRecovery:Bool=false) {
+    func update(state:SessionState,preview:String?=nil,canCopyRecovery:Bool=false) {
         self.state=state;recoveryAvailable=canCopyRecovery
+        showsCompactPreview=preview != nil && state.phase != .idle
+        if let preview, state.phase == .listening || state.phase == .finishing {
+            let tail=preview.suffix(RetentionLimits.previewCharacters)
+            previewText=tail.startIndex == preview.startIndex ? String(tail):"…"+tail
+        } else {previewText=""}
         if state.phase != .preparing {modelProgress=nil}
         if state.phase == .idle {level=0}
         else {didCopyRecovery=false}
     }
     func toggle() {toggleCommand()}
-    var showsRecoveryCopy:Bool {(recoveryAvailable || didCopyRecovery) && targetNotice != nil}
+    var showsRecoveryCopy:Bool {state.phase == .idle && (recoveryAvailable || didCopyRecovery)}
     func copyRecovery() {
         guard showsRecoveryCopy,!didCopyRecovery,copyRecoveryCommand() else {return}
         recoveryAvailable=false;didCopyRecovery=true
@@ -29,8 +36,11 @@ import ForblazeApplication
     var hasRecordingAppearance:Bool {state.phase == .listening && state.permission == .open}
     var panelTitle:String {hasRecordingAppearance ? "録音中" : title}
     var recoveryHelp:String? {targetNotice?.help}
+    var panelWidth:Double {showsCompactPreview ? 700:292}
+    let previewBodyHeight:Double=156
     var panelHeight:Double {
-        if showsRecoveryCopy {return 198}
+        if showsCompactPreview {return previewBodyHeight+38}
+        if showsRecoveryCopy {return recoveryHelp == nil ? 156:198}
         if suspensionHelp != nil {return 188}
         if recoveryHelp != nil {return 188}
         if errorText != nil {return 132}
@@ -51,7 +61,7 @@ import ForblazeApplication
         }
     }
     var errorText:String? {
-        guard let error=state.lastError else {return nil}
+        guard let error=state.lastError else {return showsRecoveryCopy ? "確定文を入力欄に反映できませんでした":nil}
         switch error {
         case .finalizationTimeout:return "最後の認識結果を確定できませんでした"
         case .target:

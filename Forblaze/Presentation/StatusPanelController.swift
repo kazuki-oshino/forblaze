@@ -105,7 +105,7 @@ private final class StatusPanelHostingView:NSHostingView<StatusPanelView> {
         preferred=position;store.save(position)
     }
     func containsPointer(at point:CGPoint) -> Bool {
-        guard panel.isVisible,let primary=primaryScreen() else {return false}
+        guard panel.isVisible,!panel.ignoresMouseEvents,let primary=primaryScreen() else {return false}
         let location=StatusPanelPlacement.appKitPoint(from:point,primaryScreen:primary)
         // 重なった別ウィンドウへのクリックをパネル操作として除外しない。
         return panel.frame.contains(location) && windowAtPoint(location)==panel.windowNumber

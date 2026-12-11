@@ -83,13 +83,10 @@ enum UnicodeChunks {
             let start=clock.elapsed;await Task.yield();timing.cooperativeYield += clock.elapsed-start
         }
         if context.finalTextOnly {
-            // Museでは文字キーを発行すると二重に入力されるため、確定文を一度貼り付ける。
+            // Cohereの確定文と、確定文のみ受け取れる入力欄には一度だけ貼り付ける。
             guard edit.deleteCount==0 else {return acknowledgment(false)}
             guard !edit.insertion.isEmpty else {return acknowledgment(true)}
-            let pasted=await pasteFinalText(edit.insertion,authorize:{
-                if case .finalOnly?=await ready() {return true}
-                return false
-            },issue:{post(.paste(context.target.process))})
+            let pasted=await pasteFinalText(edit.insertion,authorize:{await ready() != nil},issue:{post(.paste(context.target.process))})
             if pasted {inserted=edit.insertion}
             return acknowledgment(pasted)
         }

@@ -27,7 +27,7 @@ import ForblazeApplication
             return preferences.speechEngine == .apple && preferences.punctuationCorrection
         }
         let usesCohere = { [weak settings] in (settings?.current?.speechEngine ?? .apple) != .apple }
-        input?.capturesManualEditRange = usesCohere
+        input?.defersPublicationUntilStop = usesCohere
         input?.copyToClipboardEnabled={ [weak settings] in settings?.current?.copyToClipboard ?? false }
         input?.balancedInputEnabled={ [weak settings] in
             guard let preferences=settings?.current else {return false}
@@ -39,7 +39,7 @@ import ForblazeApplication
         session.onChange={ [weak self] state in
             guard let self else {return}
             if state.phase == .idle {self.restoreOutputVolume()}
-            self.model.update(state:state,canCopyRecovery:input?.hasRecoveryText ?? false)
+            self.model.update(state:state,preview:usesCohere() ? self.session.preview:nil,canCopyRecovery:input?.hasRecoveryText ?? false)
             self.onChange?()
         }
         session.onStarted={ [weak self] id in
@@ -68,7 +68,7 @@ import ForblazeApplication
             self.session.toggle()
         }
         trigger.onKeyInput={ [weak settings] in settings?.receive($0) }
-        trigger.onManualInput={ [weak session] in session?.send(usesCohere() ? .finishOnManualInput : .manualInput) }
+        trigger.onManualInput={ [weak session] in session?.send(usesCohere() ? .finishForRecovery(nil) : .manualInput) }
         settings.restoreAtStartup()
     }
     func restoreOutputVolume() {

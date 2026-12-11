@@ -17,7 +17,7 @@ public enum SessionEvent: Sendable {
     case toggle(SessionID)
     case prepared(SessionID, TargetEpoch)
     case injectionFailed(SessionID, reason: SessionFailure = .injection)
-    case manualInput, finishOnManualInput
+    case manualInput, finishForRecovery(TargetIssue?)
     case targetChanged(TargetEpoch, issue: TargetIssue = .changed)
     case failed(SessionID, SessionFailure)
     case finalized(SessionID)
@@ -29,7 +29,7 @@ public enum SessionEffect: Equatable, Sendable {
     case prepare(SessionID), finish(SessionID), cancel(SessionID)
 }
 public struct SessionState: Equatable, Sendable {
-    public private(set) var finishingAfterManualInput = false
+    public private(set) var finishesForRecovery = false
     public private(set) var phase: SessionPhase = .idle
     public private(set) var permission: InputPermission = .closed
     public private(set) var session: SessionID?
@@ -68,12 +68,16 @@ public struct SessionState: Equatable, Sendable {
             guard session==id else {return []}
             if phase == .finishing {return stop(&self,error:reason)}
             if phase == .listening {permission = .suspended;lastError = .injection;failurePhase = phase}
-        case .finishOnManualInput:
-            if phase == .finishing, finishingAfterManualInput { return [] }
-            guard phase == .listening, permission == .open, let session else { return stop(&self) }
-            finishingAfterManualInput = true
+        case .finishForRecovery(let issue):
+            guard phase == .listening || phase == .finishing, let session else {
+                return stop(&self, error: issue.map { .target($0) })
+            }
+            if let issue, lastError == nil { lastError = .target(issue); failurePhase = phase }
+            let wasListening = phase == .listening
+            finishesForRecovery = true
+            permission = .closed
             phase = .finishing
-            return [.finish(session)]
+            return wasListening ? [.finish(session)] : []
         case .manualInput:
             return stop(&self)
         case .targetChanged(let epoch, let issue):
@@ -91,7 +95,7 @@ public struct SessionState: Equatable, Sendable {
             return stop(&self)
         case .cleaned(let id):
             guard session == id, phase == .stopping else { return [] }
-            finishingAfterManualInput = false
+            finishesForRecovery = false
             phase = .idle; permission = .closed; session = nil
         case .interrupt(let error): return stop(&self, error: error)
         }

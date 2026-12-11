@@ -36,7 +36,7 @@ import ForblazeApplication
         menu.addItem(NSMenuItem(title:"日本語モデル："+model.availability.model.rawValue,action:nil,keyEquivalent:""))
         menu.addItem(.separator());add("終了",#selector(quit),to:menu)
         item.menu=menu
-        panel.update(size:NSSize(width:324,height:model.panelHeight+32),visible:model.state.phase != .idle || model.errorText != nil)
+        panel.update(size:NSSize(width:model.panelWidth+32,height:model.panelHeight+32),visible:model.state.phase != .idle || model.errorText != nil || model.showsRecoveryCopy)
         blaze.refresh()
         item.button?.image=StatusBarIcon.image(for:model.state)
         item.button?.toolTip="forblaze："+model.title

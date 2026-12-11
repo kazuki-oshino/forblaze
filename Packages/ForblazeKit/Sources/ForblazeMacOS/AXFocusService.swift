@@ -7,7 +7,7 @@ struct FocusReadback:Sendable {
 }
 protocol FocusProbe: Sendable {
     func read(process: Int32) async -> FocusTarget
-    func textState(for target:TargetID) async -> AccessibleTextState?
+    func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState?
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget
     func replace(_ change:LocalizedTextReplacement,target:TargetID,
                  authorize:@escaping @Sendable () async -> Bool,
@@ -18,7 +18,8 @@ protocol FocusProbe: Sendable {
                           emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementReport
 }
 extension FocusProbe {
-    func textState(for target:TargetID) async -> AccessibleTextState? {nil}
+    func textState(for target:TargetID) async -> AccessibleTextState? {await textState(for:target,requiringSelectableRange:false)}
+    func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState? {nil}
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget {await read(process:process)}
     func replace(_ change:LocalizedTextReplacement,target:TargetID,authorize:@escaping @Sendable () async -> Bool,
                  emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementOutcome {.unavailable}
@@ -177,11 +178,12 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         let element=access.focusedElement(in:app)
         return target(element:element,capability:element.map {access.capability(of:$0)} ?? .unavailable,process:process)
     }
-    func textState(for target:TargetID) async -> AccessibleTextState? {
+    func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState? {
         guard !Task.isCancelled,process==target.process,identity==target.element,let previous else {return nil}
         let app=access.application(process:target.process)
         guard let element=access.focusedElement(in:app),access.elementsEqual(previous,element),
-              access.capability(of:element) == .editable,!Task.isCancelled else {return nil}
+              access.capability(of:element) == .editable,!Task.isCancelled,
+              !requiringSelectableRange || access.canSelectText(in:element) else {return nil}
         return access.textState(of:element)
     }
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget {
@@ -394,7 +396,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
     }
     public func read() async -> FocusSnapshot {await read(preparing:false)}
     public func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? {
-        guard let state = await captureTextState(context: context),
+        guard isCurrent(context),
+              let state = await probe.textState(for: context.target, requiringSelectableRange: true),
               let selection = Range(state.selection, in: state.value) else { return nil }
         return .init(before: String(state.value[..<selection.lowerBound]), after: String(state.value[selection.upperBound...]))
     }

@@ -16,9 +16,13 @@ private actor GuidanceDictionary:DictionaryStore {
 }
 @MainActor private final class GuidanceSink:TextSink {
     var calls=0
+    var edits:[TextEdit]=[]
+    var succeeds=false
     var diagnostic: LocalizedEditDiagnostic?
     func send(_ edit:TextEdit,context:InjectionContext,permit:@escaping @MainActor ()->Bool) async -> TextAcknowledgment {
         calls+=1
+        edits.append(edit)
+        if succeeds,permit() {return .init(deleted:edit.deleteCount,inserted:edit.insertion,completed:true)}
         return .init(deleted:0,inserted:"",completed:false,localizedDiagnostic:diagnostic)
     }
 }
@@ -38,6 +42,7 @@ private actor GuidanceDictionary:DictionaryStore {
     func closeInput() {}
     func stopAudio() async {}
     func finalize() async throws {output.continuation.finish()}
+    func emit(_ result:RecognitionResult) {output.continuation.yield(result)}
     func cancel() async throws {
         if cleanupFails {throw SessionFailure.cleanup}
         output.continuation.finish()
@@ -45,8 +50,54 @@ private actor GuidanceDictionary:DictionaryStore {
 }
 
 @MainActor struct InputGuidanceTests {
-    @Test(arguments: [false, true], [LocalizedEditDiagnostic.Reason.timeout, .fieldCleared, .textMismatch])
-    func unconfirmedFinalReplacementClosesTheNotice(manual: Bool, reason: LocalizedEditDiagnostic.Reason) async throws {
+    enum CohereStop: CaseIterable {case recordingKey,targetChanged,focusWhileFinishing,manualEdit,pasteFailure}
+
+    @Test(arguments: CohereStop.allCases)
+    func coherePublishesOnlyTheFinalTextOrOffersItForCopy(stop: CohereStop) async throws {
+        let focus=GuidanceFocus(),sink=GuidanceSink(),trigger=TriggerFake(),store=StoreFake(),clipboard=GuidanceClipboard()
+        focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.editable),epoch:.init(1))
+        store.value = .valid(.init(speechEngine:.cohereSpeechCPP))
+        sink.succeeds=stop != .pasteFailure
+        let clock=ClockFake()
+        let input=LiveInputSession(focus:focus,dictionary:GuidanceDictionary(),sink:sink,clock:clock,clipboard:clipboard)
+        let speech=GuidanceSpeech()
+        let app=AppComposition(speech:speech,clock:clock,trigger:trigger,store:store,input:input)
+        trigger.onToggle?(.init(1));await app.session.awaitPreparation()
+        let id=try #require(app.session.state.session),segment=SegmentID()
+        let recognized=AsyncStream<Void>.makeStream()
+        var recognition=recognized.stream.makeAsyncIterator()
+        app.session.onRecognition={_ in recognized.continuation.yield(())}
+        speech.emit(.init(session:id,segment:segment,range:.init(0,1),text:"途中結果",isFinal:false))
+        _=await recognition.next();recognized.continuation.finish()
+        await input.drain()
+        #expect(sink.edits.isEmpty && app.model.showsCompactPreview && app.model.previewText == "途中結果")
+        switch stop {
+        case .recordingKey,.pasteFailure: trigger.onToggle?(.init(1))
+        case .targetChanged,.focusWhileFinishing:
+            if stop == .focusWhileFinishing {trigger.onToggle?(.init(1))}
+            focus.snapshot = .init(target:.init(id:.init(process:1,element:2),capability:.editable),epoch:.init(2))
+            focus.onChange?(focus.snapshot)
+        case .manualEdit: trigger.onManualInput?()
+        }
+        #expect(app.session.state.phase == .finishing)
+        let final="録音全体の確定文"
+        input.receive(.init(session:id,segment:segment,range:.init(0,2),text:final,isFinal:true))
+        await app.session.awaitFinalization();await app.session.awaitCleanup()
+        #expect(app.session.state.phase == .idle && clipboard.copied.isEmpty && app.model.previewText.isEmpty)
+        if stop == .recordingKey {
+            #expect(sink.edits == [.init(deleteCount:0,insertion:final)])
+            #expect(!app.model.showsRecoveryCopy)
+        } else {
+            if stop == .pasteFailure {#expect(sink.edits == [.init(deleteCount:0,insertion:final)])}
+            else {#expect(sink.edits.isEmpty)}
+            #expect(app.model.showsRecoveryCopy)
+            app.model.copyRecovery()
+            #expect(clipboard.copied == [final])
+        }
+    }
+
+    @Test(arguments: [LocalizedEditDiagnostic.Reason.timeout, .fieldCleared, .textMismatch])
+    func unconfirmedFinalReplacementClosesTheNotice(reason: LocalizedEditDiagnostic.Reason) async throws {
         let focus = GuidanceFocus(), sink = GuidanceSink(), trigger = TriggerFake(), store = StoreFake()
         focus.snapshot = .init(target: .init(id: .init(process: 1, element: 1), capability: .editable), epoch: .init(1))
         sink.diagnostic = .init(stage: .replacementReadback, reason: reason, issued: true)
@@ -56,7 +107,7 @@ private actor GuidanceDictionary:DictionaryStore {
         trigger.onToggle?(.init(1))
         await app.session.awaitPreparation()
         let session = try #require(app.session.state.session)
-        if manual { trigger.onManualInput?() } else { trigger.onToggle?(.init(1)) }
+        trigger.onToggle?(.init(1))
         input.receive(.init(session: session, segment: SegmentID(), range: .init(0,1), text: "確定文", isFinal: true))
         await app.session.awaitFinalization()
         await app.session.awaitCleanup()

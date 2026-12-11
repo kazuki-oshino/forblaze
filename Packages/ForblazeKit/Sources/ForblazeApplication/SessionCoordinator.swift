@@ -25,7 +25,9 @@ import ForblazeCore
         self.speech = speech;self.clock = clock;self.canStart = canStart;self.input=input;self.diagnostics=diagnostics
         input?.onTargetChanged={ [weak self] id,epoch,issue in
             guard let self,self.state.session==id else {return}
-            self.send(.targetChanged(epoch,issue:issue))
+            if self.input?.defersPublication == true, self.state.phase == .listening || self.state.phase == .finishing {
+                self.send(.finishForRecovery(issue))
+            } else { self.send(.targetChanged(epoch,issue:issue)) }
         }
         input?.onFailure={ [weak self] id,reason in self?.send(.injectionFailed(id,reason:reason)) }
         input?.onPreview={ [weak self] text in
@@ -38,7 +40,6 @@ import ForblazeCore
         send(.toggle(SessionID()))
     }
     public func send(_ event: SessionEvent) {
-        if case .finishOnManualInput = event { input?.noteManualInput() }
         let previous=state
         let effects = state.handle(event)
         input?.update(state)

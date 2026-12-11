@@ -94,10 +94,10 @@ import ForblazeCore
     private var engineDetail:String {
         switch model.speechEngine {
         case .apple:"話している途中から文字を入力します。"
-        case .cohereNano:"録音中も停止後も、NanoがこのMacで日本語を認識します。"
-        case .cohereFull:"録音中はAppleで仮表示し、停止後は通常版が録音全体をこのMacで認識します。"
-        case .cohereSpeechCPP:"録音中はAppleで仮表示し、停止後はspeech.cppで録音全体をこのMacで認識します。"
-        case .cohereSpeechCPPNano:"録音中はAppleで仮表示し、停止後はNanoをspeech.cppで実行して録音全体を認識します。"
+        case .cohereNano:"Nanoが認識した途中結果をパネルに表示し、停止後に確定文を入力します。"
+        case .cohereFull:"Appleの途中結果をパネルに表示し、停止後にCohereの確定文を入力します。"
+        case .cohereSpeechCPP:"Appleの途中結果をパネルに表示し、停止後にspeech.cppで確定した文章を入力します。"
+        case .cohereSpeechCPPNano:"Appleの途中結果をパネルに表示し、停止後にspeech.cppのNanoで確定した文章を入力します。"
         }
     }
     private var preparationDetail:String {

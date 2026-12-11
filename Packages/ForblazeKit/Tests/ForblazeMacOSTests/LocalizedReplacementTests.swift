@@ -128,60 +128,39 @@ private final class LastMomentFocusProbe:FocusProbe {
 }
 
 struct LocalizedReplacementTests {
-    enum ManualEdit: CaseIterable { case cursor, changedPreview, cleared, changedField, changedSurroundings, unsupported }
-
-    @MainActor @Test(arguments: ManualEdit.allCases)
-    func manualStopPublishesToTheOriginalDictationRange(edit: ManualEdit) async throws {
-        let before = edit == .cleared ? "" : "前の文🙂", after = edit == .cleared ? "" : "後ろの文"
-        let preview = "暫定の文章", final = edit == .changedPreview ? preview : "確定した文章"
+    @MainActor @Test(arguments: [false, true])
+    func cohereRecordingKeyPastesTheFinalTextOnce(regardlessOfRangeSupport: Bool) async throws {
+        let before = "前の文🙂", after = "後ろの文"
         let access = RangeAccess(text: before + after, caret: before.utf16.count)
+        access.state.withLock { $0.settable = regardlessOfRangeSupport }
         let clock = MonotonicSessionClock()
-        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
-        let board = NSPasteboard.withUniqueName(), poster = RangePoster(access: access, board: board)
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access), process: { 1 }, clock: clock)
+        let board = NSPasteboard.withUniqueName()
+        _ = board.setString("元のコピー", forType: .string)
+        let poster = RangePoster(access: access, board: board)
         let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let input = LiveInputSession(focus: focus, dictionary: FileDictionaryStore(directory: directory), sink: sink, clock: clock)
-        input.capturesManualEditRange = { true }
+        input.defersPublicationUntilStop = { true }
         let id = SessionID(), segment = SegmentID()
         var state = SessionState()
         _ = state.handle(.toggle(id)); input.update(state)
         let epoch = try await input.prepare(session: id)
-        _ = state.handle(.prepared(id,epoch)); input.update(state)
-        func receive(_ text: String, final: Bool) {
-            input.receive(.init(session: id, segment: segment, range: .init(0,1), text: text, isFinal: final))
-        }
-        receive(preview, final: false)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中結果", isFinal: false))
         await input.drain()
-        #expect(access.state.withLock { $0.text.value } == before + preview + after)
-        _ = state.handle(.finishOnManualInput); input.update(state)
-        receive("停止直後に遅れて届いた途中結果", final: false)
-        poster.calls.removeAll()
-        let cursor = before.utf16.count + 1
-        access.state.withLock {
-            var value = $0.text.value
-            switch edit {
-            case .cursor: break
-            case .changedPreview: value = before + "手で直して長さも変えた文" + after
-            case .changedField: $0.focused = 2
-            case .cleared: value = ""
-            case .changedSurroundings: value = "別の前置き" + preview + after
-            case .unsupported: $0.settable = false
-            }
-            $0.text = .init(value: value, selection: .init(location: min(cursor, value.utf16.count), length: 0), selectedText: "")
-        }
-        let original = access.state.withLock { $0.text }
-        receive(final, final: true)
-        do { try await input.publishFinalText() }
-        catch { #expect(edit == .changedField) }
-        if edit == .cursor || edit == .changedPreview {
-            #expect(poster.calls == [.unicode(final)])
-            #expect(access.state.withLock { $0.text.value } == before + final + after)
-            #expect(access.state.withLock { $0.text.selection.location } == cursor)
-        } else {
-            #expect(poster.calls.isEmpty)
-            #expect(access.state.withLock { $0.text.matches(original) })
-        }
+        #expect(poster.calls.isEmpty)
+
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "停止直後の途中結果", isFinal: false))
+        let final = "停止後に読み直した、録音全体の確定文です。"
+        input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: final, isFinal: true))
+        try await input.publishFinalText()
+        await input.drain()
+        #expect(poster.calls == [.paste(1)])
+        #expect(access.state.withLock { $0.text.value == before + final + after && $0.selections.isEmpty })
+        #expect(board.string(forType: .string) == "元のコピー")
         await input.close()
     }
 
