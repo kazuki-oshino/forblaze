@@ -49,22 +49,22 @@ struct VoiceSettingsPage: View {
                 SettingsRow(title: "読み上げる声", detail: modelDescription) {
                     Picker("読み上げる声", selection: $settings.options.preset) {
                         ForEach(VoicePreset.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.labelsHidden().frame(width: 160)
+                    }.labelsHidden().frame(width: 170)
                 }
-                if settings.options.preset == .personal || settings.options.reference != nil {
+                if settings.options.preset == .personal {
                     Divider().padding(.horizontal, 18)
                     SettingsRow(title: "声の見本", detail: settings.options.reference?.lastPathComponent ?? "自分の声など、使用許可のある120秒以内の WAV を選んでください。") {
                         if settings.options.reference != nil {
                             Button("解除") {
                                 settings.options.reference = nil
-                                if settings.options.preset == .personal { settings.options.preset = .quick }
+                                settings.options.preset = .quick
                             }.buttonStyle(SettingsActionStyle())
                         }
                         Button("WAV を選択…") { settings.chooseReference() }.buttonStyle(SettingsActionStyle())
                     }
                 }
             }
-            SettingsNote(text: "必要なモデルは初回に自動で取得します。声の見本はこのMacの元ファイルを参照します。録音と選択した文章は外部に送信しません。")
+            SettingsNote(text: "必要なモデルは初回に自動で取得します。「穏やかな声（高速）」には内蔵の見本を使います。「自分の声」にはこのMacで選んだ WAV を使います。録音と選択した文章は外部に送信しません。")
         }
         SettingsGroup(title: "Voice の録音を仕上げる") {
             SettingsCard {
@@ -82,7 +82,7 @@ struct VoiceSettingsPage: View {
 
     private var modelDescription: String {
         switch settings.options.preset {
-        case .quick, .personal: "Irodori-TTS v5-Small-MF（約1.65 GB）"
+        case .quick, .calmFast, .personal: "Irodori-TTS v5-Small-MF（約1.65 GB）"
         default: "Irodori-TTS v5-Small（約1.66 GB）"
         }
     }

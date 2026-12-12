@@ -4,12 +4,13 @@ import ForblazeApplication
 import Foundation
 
 enum VoiceRenderError: LocalizedError {
-    case empty, reference, unavailable, failed, truncated, timedOut, output
+    case empty, reference, calmReference, unavailable, failed, truncated, timedOut, output
 
     var errorDescription: String? {
         switch self {
         case .empty: "読み上げる文章がありません。"
         case .reference: "自分の声を録音した120秒以内のWAVファイルを選んでください。"
+        case .calmReference: "内蔵の声の見本を読み込めません。別の声を選ぶか、アプリを再インストールしてください。"
         case .unavailable: "同梱のspeech.cppを起動できません。"
         case .failed: "音声処理に失敗しました。初回はモデルのダウンロードに通信と空き容量が必要です。"
         case .truncated: "音声処理の上限に達しました。文章や録音を短くしてください。"
@@ -21,9 +22,12 @@ enum VoiceRenderError: LocalizedError {
 
 public struct VoiceRenderer: Sendable {
     private let executable: URL?
+    private let calmReference: URL?
 
-    public init(executable: URL? = Bundle.main.url(forAuxiliaryExecutable: "speech")) {
+    public init(executable: URL? = Bundle.main.url(forAuxiliaryExecutable: "speech"),
+                calmReference: URL? = Bundle.main.url(forResource: "voice-calm", withExtension: "wav")) {
         self.executable = executable
+        self.calmReference = calmReference
     }
 
     @concurrent public func synthesize(text: String, voice: VoicePreset, reference: URL?, output: URL) async throws {
@@ -39,9 +43,12 @@ public struct VoiceRenderer: Sendable {
             // v5-MF は短い操作説明を連続して読ませたとき、標準の尺で語尾が欠ける場合がある。
             arguments = ["irodori-tts-v5-mf", "--voice", "none", "--instructions", "聞き取りやすく自然に",
                          "--duration-scale", "1.1"]
-        case .personal:
-            guard let reference, Self.isWave(reference, maximumSeconds: 120) else { throw VoiceRenderError.reference }
-            arguments = ["irodori-tts-v5-mf", "--add-voice", "me=" + reference.path, "--voice", "me",
+        case .calmFast, .personal:
+            let sample = voice == .calmFast ? calmReference : reference
+            guard let sample, Self.isWave(sample, maximumSeconds: 120) else {
+                throw voice == .calmFast ? VoiceRenderError.calmReference : VoiceRenderError.reference
+            }
+            arguments = ["irodori-tts-v5-mf", "--add-voice", "me=" + sample.path, "--voice", "me",
                          "--instructions", "自然な話し方で"]
         case .calm:
             arguments = Self.narration("落ち着いた柔らかい女性の声", style: "穏やかに、ゆっくりと")

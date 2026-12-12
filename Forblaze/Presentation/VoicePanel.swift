@@ -145,7 +145,7 @@ import ForblazeApplication
             HStack {
                 Picker("声", selection: $settings.options.preset) {
                     ForEach(VoicePreset.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.labelsHidden().frame(width: 155)
+                }.labelsHidden().frame(width: 170)
                 Spacer()
                 Button("原稿から再生成") {
                     if session.settings.options.preset == .personal && session.settings.options.reference == nil {

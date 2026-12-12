@@ -39,24 +39,57 @@ struct VoiceRendererTests {
         func cleanUp() { try? FileManager.default.removeItem(at: directory) }
     }
 
+    @Test func fastCalmIsAvailableAlongsideOriginalCalm() throws {
+        let preset = try #require(VoicePreset.allCases.first { $0.title == "穏やかな声（高速）" })
+        #expect(preset != .calm)
+        #expect(VoicePreset.calm.title == "穏やかな声")
+    }
+
     @Test(arguments: VoicePreset.allCases)
     func synthesizesPrivateTextWithChosenVoice(_ voice: VoicePreset) async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
-        try await f.renderer.synthesize(text: "\n--voice 非公開の文章\r\n\n次の行\n", voice: voice, reference: f.audio, output: f.output)
+        let calm = f.directory.appending(path: "bundled calm.wav")
+        try FileManager.default.copyItem(at: f.audio, to: calm)
+        let renderer = VoiceRenderer(executable: f.executable, calmReference: calm)
+        try await renderer.synthesize(text: "\n--voice 非公開の文章\r\n\n次の行\n", voice: voice, reference: f.audio, output: f.output)
         let args = try f.arguments
         #expect(args.first == "tts")
         #expect(!args.joined().contains("非公開"))
         #expect(try String(contentsOf: f.directory.appending(path: "stdin"), encoding: .utf8) == "--voice 非公開の文章\n次の行\n")
         #expect(try Data(contentsOf: f.output) == Data(contentsOf: f.audio))
-        let fast = voice == .quick || voice == .personal
+        let usesReference = voice == .personal || voice == .calmFast
+        let fast = voice == .quick || usesReference
         #expect(args[1] == (fast ? "irodori-tts-v5-mf" : "irodori-tts-v5"))
         #expect(args.contains("--voice-caption") == !fast)
         #expect(args.contains("me=" + f.audio.path) == (voice == .personal))
+        #expect(args.contains("me=" + calm.path) == (voice == .calmFast))
         #expect(args.contains("--instructions"))
         #expect(args.contains("--seed"))
         let key = try #require(args.firstIndex(of: "--voice"))
-        #expect(args[key+1] == (voice == .personal ? "me" : "none"))
+        #expect(args[key+1] == (usesReference ? "me" : "none"))
+    }
+
+    @Test func fastCalmNeedsNoPersonalRecording() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let renderer = VoiceRenderer(executable: f.executable, calmReference: f.audio)
+        try await renderer.synthesize(text: "こんにちは", voice: .calmFast, reference: nil, output: f.output)
+        let args = try f.arguments
+        #expect(args.contains("me=" + f.audio.path))
+        #expect(args.contains("自然な話し方で"))
+    }
+
+    @Test func unavailableCalmSampleDoesNotUsePersonalRecording() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        for reference in [nil, f.executable] {
+            let renderer = VoiceRenderer(executable: f.executable, calmReference: reference)
+            await #expect(throws: VoiceRenderError.calmReference) {
+                try await renderer.synthesize(text: "こんにちは", voice: .calmFast, reference: f.audio, output: f.output)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: f.directory.appending(path: "args").path))
     }
 
     @Test func quickNarratesJapaneseSentencesSeparately() async throws {

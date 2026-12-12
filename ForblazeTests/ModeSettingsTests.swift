@@ -23,6 +23,10 @@ extension ModeSettingsTests {
         prefs.options.reference = URL(filePath: "/tmp/reference.wav")
         prefs.options.shortenPauses = false
         #expect(VoiceSettings(defaults: defaults).options == prefs.options)
+        prefs.options.preset = .calmFast
+        let restored = VoiceSettings(defaults: defaults)
+        #expect(restored.options.preset == .calmFast)
+        #expect(restored.options.reference == URL(filePath: "/tmp/reference.wav"))
         #expect(defaults.object(forKey: "settings.v1") == nil)
     }
 }

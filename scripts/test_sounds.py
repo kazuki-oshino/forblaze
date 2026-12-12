@@ -22,6 +22,15 @@ def energy(samples,frequency,begin,end):
     return abs(sum(samples[i]*complex(math.cos(2*math.pi*frequency*i/44100),math.sin(2*math.pi*frequency*i/44100)) for i in range(start,stop)))
 
 class SoundTests(unittest.TestCase):
+    def test_fast_calm_voice_has_a_bundled_reference(self):
+        sample=SOUNDS/'voice-calm.wav'
+        self.assertTrue(sample.is_file(),sample.name)
+        with wave.open(str(sample),'rb') as handle:
+            self.assertEqual((handle.getnchannels(),handle.getsampwidth(),handle.getframerate()),(1,2,48000))
+            self.assertTrue(0<handle.getnframes()<=120*handle.getframerate())
+        project=(ROOT/'Forblaze.xcodeproj/project.pbxproj').read_text()
+        self.assertIn(str(sample.relative_to(ROOT)),project)
+
     def test_start_cue_does_not_wait_through_unused_silent_tail(self):
         samples=read_sound('start')
         last_nonzero=max(i for i,sample in enumerate(samples) if sample!=0)
