@@ -31,9 +31,9 @@ import ForblazeApplication
             #expect(decision == .pass && order==["interrupted","return"])
             _=monitor.process(.init(.up,code,revision:.init(1)))
         }
-        order=[];let trigger=monitor.process(.init(.down,100,revision:.init(1)))
+        order=[];let trigger=monitor.process(.init(.down,revision:.init(1)))
         #expect(trigger == .toggle && order==["toggle"])
-        _=monitor.process(.init(.up,100,revision:.init(1)))
+        _=monitor.process(.init(.up,revision:.init(1)))
         order=[];let own=monitor.process(.init(.down,0,revision:.init(1)),marker:InjectionMarker.value)
         #expect(own == .pass && order.isEmpty && monitor.keysReleased)
         let mouse=monitor.processPointer(editing:true);#expect(mouse && order==["interrupted"])

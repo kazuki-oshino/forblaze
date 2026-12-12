@@ -2,6 +2,7 @@ import Observation
 import ForblazeCore
 import ForblazeApplication
 @MainActor @Observable final class SettingsViewModel {
+    let voiceSettings: VoiceSettings
     private(set) var editingReady=false
     private(set) var sessionIdle=true
     private(set) var current:TriggerBinding?
@@ -88,7 +89,8 @@ import ForblazeApplication
     }
     private let session:SessionCoordinator
     private let settings:SettingsCoordinator
-    init(session:SessionCoordinator,settings:SettingsCoordinator,issues:@escaping ()->[DictionaryIssue]={[]},observations:@escaping ()->[SpeechObservation]={[]}) {
+    init(session:SessionCoordinator,settings:SettingsCoordinator,voiceSettings:VoiceSettings = VoiceSettings(),issues:@escaping ()->[DictionaryIssue]={[]},observations:@escaping ()->[SpeechObservation]={[]}) {
+        self.voiceSettings = voiceSettings
         self.issues=issues;self.observations=observations
         self.session=session;self.settings=settings
         settings.onChange={ [weak self] in self?.update() }
@@ -129,7 +131,7 @@ import ForblazeApplication
 @MainActor extension SettingsViewModel {
     static func keyName(_ binding:TriggerBinding?) -> String {
         guard let binding else {return "キー設定が必要"}
-        let functions:[UInt16]=[122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+        let functions = TriggerBinding.functionKeyCodes
         if let index=functions.firstIndex(of:binding.keyCode) {return "F"+String(index+1)}
         return [UInt16(53):"Escape",71:"Clear",114:"Insert",115:"Home",116:"Page Up",119:"End",121:"Page Down"][binding.keyCode] ?? "キーコード \(binding.keyCode)"
     }

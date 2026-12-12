@@ -20,6 +20,8 @@ import ForblazeApplication
 @MainActor final class TriggerFake:TriggerService {
     var keysReleased=true
     var onToggle:((BindingRevision)->Void)?
+    var onVoice:((BindingRevision)->Void)?
+    var onSpeak:((BindingRevision)->Void)?
     var onKeyInput:((KeyInput)->Void)?
     var onManualInput:(()->Void)?
     func start() throws {}

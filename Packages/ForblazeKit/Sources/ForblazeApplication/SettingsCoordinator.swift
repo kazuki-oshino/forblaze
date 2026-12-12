@@ -54,6 +54,8 @@ public enum StoredSettings: Equatable, Sendable { case missing, valid(AppSetting
 @MainActor public protocol TriggerService: AnyObject {
     var keysReleased: Bool { get }
     var onToggle: ((BindingRevision) -> Void)? { get set }
+    var onVoice: ((BindingRevision) -> Void)? { get set }
+    var onSpeak: ((BindingRevision) -> Void)? { get set }
     var onKeyInput: ((KeyInput) -> Void)? { get set }
     var onManualInput: (() -> Void)? {get set}
     func start() throws
@@ -199,5 +201,7 @@ public enum SettingsFailure: Error, Equatable, Sendable {
 }
 
 public extension TriggerService {
+    var onVoice: ((BindingRevision) -> Void)? { get { nil } set {} }
+    var onSpeak: ((BindingRevision) -> Void)? { get { nil } set {} }
     var onManualInput:(()->Void)? {get {nil} set {}}
 }

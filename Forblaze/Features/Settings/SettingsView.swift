@@ -3,12 +3,13 @@ import SwiftUI
 import ForblazeApplication
 
 enum SettingsPage:String,CaseIterable,Identifiable {
-    case general,voice,appearance,dictionary,permissions
+    case general,voice,output,appearance,dictionary,permissions
     var id:String {rawValue}
     var title:String {
         switch self {
         case .general:"一般"
         case .voice:"音声入力"
+        case .output:"音声作成と読み上げ"
         case .appearance:"演出"
         case .dictionary:"個人辞書"
         case .permissions:"アクセス権"
@@ -18,6 +19,7 @@ enum SettingsPage:String,CaseIterable,Identifiable {
         switch self {
         case .general:"slider.horizontal.3"
         case .voice:"waveform"
+        case .output:"speaker.wave.2"
         case .appearance:"flame"
         case .dictionary:"text.book.closed"
         case .permissions:"lock.shield"
@@ -26,6 +28,7 @@ enum SettingsPage:String,CaseIterable,Identifiable {
     var subtitle:String {
         switch self {
         case .general:"起動と操作を、いつもの使い方に。"
+        case .output:"録音を仕上げる Voice と、選択した文章を読む Speak の設定です。"
         case .voice:"声の拾い方と、入力する文章を調整します。"
         case .appearance:"録音中のひとときに、forblazeらしさを。"
         case .dictionary:"名前や専門用語を、あなたの表記で。"
@@ -120,6 +123,7 @@ enum SettingsPage:String,CaseIterable,Identifiable {
         switch selectedPage {
         case .general:general
         case .voice:SettingsVoicePage(model:model)
+        case .output:VoiceSettingsPage(settings:model.voiceSettings)
         case .appearance:SettingsAppearancePage(model:model)
         case .dictionary:SettingsDictionaryPage(model:model,dictionary:dictionary) {sheet = .dictionary}
         case .permissions:SettingsPermissionsPage(model:model)
@@ -129,17 +133,22 @@ enum SettingsPage:String,CaseIterable,Identifiable {
         VStack(alignment:.leading,spacing:24) {
             SettingsGroup(title:"ショートカット") {
                 SettingsCard {
-                    HStack(alignment:.center,spacing:22) {
+                    SettingsRow(title:"Dictation　音声入力",detail:"もう一度押すと、入力欄に文章を確定します。") {
                         SettingsKeycap(name:SettingsViewModel.keyName(model.current))
-                        VStack(alignment:.leading,spacing:6) {
-                            Text("ひとつのキーで、話し始める。")
-                                .font(.system(size:16,weight:.semibold))
-                            Text("同じキーをもう一度押すと、音声入力が終了します。")
-                                .font(.system(size:12)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal:false,vertical:true).lineSpacing(3)
+                    }
+                    Divider().padding(.horizontal,18)
+                    if model.current?.supportsModeShortcuts == true {
+                        let key = SettingsViewModel.keyName(model.current)
+                        SettingsRow(title:"Voice　音声を作成",detail:"録音して、編集した音声を WAV で保存します。") {
+                            SettingsKeycap(name:"⇧ " + key)
                         }
-                        Spacer(minLength:0)
-                    }.padding(22)
+                        Divider().padding(.horizontal,18)
+                        SettingsRow(title:"Speak　選択範囲を読み上げ",detail:"読み上げ中にもう一度押すと停止します。") {
+                            SettingsKeycap(name:"⌥ " + key)
+                        }
+                    } else {
+                        SettingsNote(text:"Voice と Speak のショートカットにはファンクションキーを選んでください。")
+                    }
                     Divider().padding(.horizontal,18)
                     SettingsRow(title:"開始・終了キー",detail:"単独のファンクションキーなどを使えます。") {
                         Button("キーを変更…") {model.beginCapture();if model.capturing {sheet = .key}}
@@ -185,7 +194,7 @@ enum SettingsPage:String,CaseIterable,Identifiable {
             if let error=model.errorText {SettingsNote(text:error,symbol:"exclamationmark.triangle",warning:true)}
             else {SettingsNote(text:"文字・Enter・Space・修飾キーは使えません。キーの取得中に音声入力が始まることはありません。")}
             HStack {
-                Button("F8に戻す") {model.useDefault()}.buttonStyle(SettingsActionStyle())
+                Button("F17に戻す") {model.useDefault()}.buttonStyle(SettingsActionStyle())
                 if model.candidate != nil {Button("取り直す") {model.beginCapture()}.buttonStyle(SettingsActionStyle())}
                 Spacer()
                 Button("キャンセル") {model.cancel();dismiss()}.buttonStyle(SettingsActionStyle())

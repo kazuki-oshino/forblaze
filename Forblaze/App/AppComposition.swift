@@ -17,9 +17,9 @@ import ForblazeApplication
     }
     var onChange:(()->Void)?
     var onSoundCue:((RecordingSoundCue,@escaping ()->Void)->Void)?
-    init(speech:any SpeechService,clock:any SessionClock,trigger:any TriggerService,store:any SettingsStore,canStart:@escaping ()->Bool={true},input:LiveInputSession?=nil,diagnostics:DiagnosticRecorder?=nil,outputVolume:(any OutputVolumeControl)?=nil) {
+    init(speech:any SpeechService,clock:any SessionClock,trigger:any TriggerService,store:any SettingsStore,canStart:@escaping ()->Bool={true},input:LiveInputSession?=nil,diagnostics:DiagnosticRecorder?=nil,outputVolume:(any OutputVolumeControl)?=nil,voice:VoiceSession?=nil) {
         self.outputVolume=outputVolume
-        session=SessionCoordinator(speech:speech,clock:clock,canStart:canStart,input:input,diagnostics:diagnostics)
+        session=SessionCoordinator(speech:speech,clock:clock,canStart:{ [weak voice] in (voice?.phase ?? .idle) == .idle && canStart() },input:input,diagnostics:diagnostics)
         settings=SettingsCoordinator(trigger:trigger,store:store)
         let settings=self.settings
         input?.punctuationEnabled={ [weak settings] in
@@ -67,6 +67,17 @@ import ForblazeApplication
         trigger.onToggle={ [weak self] revision in
             guard let self,revision==self.settings.revision,!self.settings.capturing else {return}
             self.session.toggle()
+        }
+        voice?.canStart = { [weak session, weak settings] in
+            session?.state.phase == .idle && settings?.capturing == false
+        }
+        trigger.onVoice = { [weak settings, weak voice] revision in
+            guard revision == settings?.revision, settings?.capturing == false else { return }
+            voice?.toggleVoice()
+        }
+        trigger.onSpeak = { [weak settings, weak voice] revision in
+            guard revision == settings?.revision, settings?.capturing == false else { return }
+            voice?.toggleSpeak()
         }
         trigger.onKeyInput={ [weak settings] in settings?.receive($0) }
         trigger.onManualInput={ [weak session] in session?.send(usesCohere() ? .finishForRecovery(nil) : .manualInput) }

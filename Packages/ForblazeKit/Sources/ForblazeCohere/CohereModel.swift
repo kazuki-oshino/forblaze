@@ -30,6 +30,19 @@ public typealias CohereNanoModel = CohereModel
         }
     }
 
+    /// Voice と音声入力で同じ検証済み GGUF を使い、二重取得を避ける。
+    public static func voiceRecognitionModel(preferNano: Bool) -> URL? {
+        let variants: [Variant] = preferNano ? [.speechCPPNano, .speechCPP] : [.speechCPP, .speechCPPNano]
+        for variant in variants {
+            let assets = CohereModelAssets(variant)
+            if assets.installed {
+                let filename = variant == .speechCPPNano ? CohereModelAssets.speechCPPNanoFilename : CohereModelAssets.speechCPPFilename
+                return assets.directory.appending(path: filename)
+            }
+        }
+        return nil
+    }
+
     public func prepareIfInstalled() {
         guard status == .missing,assets.installed else {return}
         prepare(downloading:false)
