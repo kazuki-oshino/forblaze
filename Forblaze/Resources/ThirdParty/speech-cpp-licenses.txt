@@ -1,5 +1,5 @@
-speech.cpp v0.15.0
-https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.15.0/LICENSE
+speech.cpp v0.17.0
+https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.17.0/LICENSE
 
 MIT License
 
@@ -49,7 +49,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 cpp-httplib
-https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.15.0/vendor/cpp-httplib/LICENSE
+https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.17.0/vendor/cpp-httplib/LICENSE
 
 The MIT License (MIT)
 
@@ -74,7 +74,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 miniaudio
-https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.15.0/vendor/miniaudio/LICENSE
+https://raw.githubusercontent.com/nyosegawa/speech.cpp/v0.17.0/vendor/miniaudio/LICENSE
 
 This software is available as a choice of the following licenses. Choose
 whichever you prefer.

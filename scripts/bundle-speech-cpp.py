@@ -9,10 +9,10 @@ import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-VERSION = '0.15.0'
+VERSION = '0.17.0'
 ASSET = f'speech-{VERSION}-macos-arm64-metal.zip'
 URL = f'https://github.com/nyosegawa/speech.cpp/releases/download/v{VERSION}/{ASSET}'
-ARCHIVE_SHA256 = '7eb4dac85ca2e6994547f3436b425f968c96555e907ca33ce1675d232ce2c14f'
+ARCHIVE_SHA256 = '7e64b316f0ffbf4fe28b2f07a99fc429649df46031c0cfac9957b9f33faec4c1'
 
 
 def verified_archive(cache: Path) -> Path:

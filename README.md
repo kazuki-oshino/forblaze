@@ -80,7 +80,7 @@ TYPESAFE_API_KEY=自分のAPIキー
 ## 開発
 
 `just check`でテストと構成を確認し、`just build`でビルドする。
-初回ビルド時に、GitHubから固定バージョンのspeech.cppを取得してアプリに同梱する。
+初回ビルド時に、GitHubから[speech.cpp v0.17.0](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.17.0)を取得してアプリに同梱する。
 ほかのコマンドは`just --list`で確認できる。
 
 ## ライセンス
