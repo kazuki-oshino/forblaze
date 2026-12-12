@@ -149,3 +149,108 @@ private actor PreviewProbe {
         #expect(await probe.frameCounts.isEmpty)
     }
 }
+
+private actor ChunkProbe {
+    private(set) var calls: [[Float]] = []
+    func transcribe(_ audio: [Float], failFirst: Bool) throws -> String {
+        calls.append(audio)
+        if failFirst && calls.count == 1 { throw SessionFailure.recognition }
+        return audio.contains(0.1) ? (audio.contains(0.2) ? "全体。" : "前半。") : "後半。"
+    }
+}
+
+extension CohereNanoSpeechTests {
+    @Test(arguments: [false, true])
+    func precomputesOnlyAtAPauseAndFallsBackToAllAudioOnError(failFirst: Bool) async throws {
+        let microphone = TestMicrophone(), probe = ChunkProbe()
+        let backend = CohereNanoSpeechBackend(clock: MonotonicSessionClock(), capture: microphone) {
+            try await probe.transcribe($0, failFirst: failFirst)
+        }
+        let stream = try await backend.prepare(session: SessionID(), farField: false, vocabulary: .init())
+        try backend.startCapture(bufferSize: .standard)
+        let first = [Float](repeating: 0.1, count: 16_000 * 13) + [Float](repeating: 0, count: 9_600)
+        let last = [Float](repeating: 0.2, count: 8_000)
+        microphone.feed(first)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await probe.calls.isEmpty, ContinuousClock.now < deadline {try await Task.sleep(for: .milliseconds(5))}
+        #expect(await probe.calls.first?.last == 0)
+        microphone.feed(last)
+        await backend.stopCapture()
+        try await backend.finalize()
+        var finals: [String] = []
+        for try await result in stream where result.isFinal { finals.append(result.text) }
+        #expect(finals == [failFirst ? "全体。" : "前半。後半。"])
+        let calls = await probe.calls
+        #expect(calls.count == 2)
+        let complete = failFirst ? calls.last : calls.flatMap { $0 }
+        #expect(complete == first + last)
+        await backend.cancel()
+    }
+}
+
+extension CohereNanoSpeechTests {
+    @Test func continuousSpeechIsNeverCutOnATimer() async throws {
+        let probe = ChunkProbe()
+        let finalizer = CohereFinalizer { try await probe.transcribe($0, failFirst: false) }
+        let audio = [Float](repeating: 0.1, count: 16_000 * 21) + [Float](repeating: 0, count: 7_900)
+        finalizer.advance(audio)
+        #expect(!finalizer.isBusy)
+        #expect(try await finalizer.finish(audio) == "前半。")
+        #expect(await probe.calls.map(\.count) == [audio.count])
+    }
+
+    @Test func emptyTailRecognitionRetriesTheOriginalRecordingWithoutDuplicatingPrefix() async throws {
+        let probe = ChunkProbe()
+        let finalizer = CohereFinalizer { audio in
+            let text = try await probe.transcribe(audio, failFirst: false)
+            return text == "後半。" ? "" : text
+        }
+        let audio = [Float](repeating: 0.1, count: 16_000 * 13) + [Float](repeating: 0, count: 8_800)
+        finalizer.advance(audio)
+        let recording = audio + [Float](repeating: 0.2, count: 16_000)
+        #expect(try await finalizer.finish(recording) == "全体。")
+        #expect(await probe.calls.count == 3)
+        #expect(await probe.calls.last?.count == recording.count)
+    }
+
+    @Test func cancellationStopsPendingWorkWithoutStartingAnotherRequest() async throws {
+        let started = AsyncStream<Void>.makeStream()
+        let probe = ChunkProbe()
+        let finalizer = CohereFinalizer { audio in
+            _ = try await probe.transcribe(audio, failFirst: false)
+            started.continuation.yield(())
+            try await Task.sleep(for: .seconds(15))
+            return "取り消した認識"
+        }
+        let audio = [Float](repeating: 0.1, count: 16_000 * 13) + [Float](repeating: 0, count: 8_800)
+        finalizer.advance(audio)
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        let task = Task { try await finalizer.finish(audio) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await finalizer.cancel()
+        #expect(!finalizer.isBusy && finalizer.prefix.isEmpty)
+        #expect(await probe.calls.count == 1)
+    }
+
+    @Test func multiplePausesPreserveEverySampleInOrder() async throws {
+        let probe = ChunkProbe()
+        let finalizer = CohereFinalizer { try await probe.transcribe($0, failFirst: false) }
+        var audio: [Float] = []
+        for value: Float in [0.1, 0.2] {
+            audio += [Float](repeating: value, count: 16_000 * 13)
+            for _ in 0..<6 {
+                audio += [Float](repeating: 0, count: 1_600)
+                finalizer.advance(audio)
+            }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while finalizer.isBusy && ContinuousClock.now < deadline {try await Task.sleep(for: .milliseconds(1))}
+        }
+        audio += [Float](repeating: 0.1, count: 4_800)
+        #expect(try await finalizer.finish(audio) == "前半。後半。前半。")
+        let assembled = await probe.calls.flatMap { $0 }
+        #expect(assembled.elementsEqual(audio))
+        #expect(CohereFinalizer.join("Swift", "UI") == "Swift UI")
+    }
+}

@@ -12,11 +12,14 @@ public struct TextEdit: Equatable, Sendable {
     public let localized:LocalizedTextReplacement?
     public init(deleteCount:Int,insertion:String,localized:LocalizedTextReplacement?=nil) {self.deleteCount=deleteCount;self.insertion=insertion;self.localized=localized}
 }
-/// 音声入力開始時の選択範囲の外側。手動修正で範囲の長さが変わっても前後の文章を守る。
+/// 音声入力開始時の本文。選択中の文字は確定まで置き換えない。
 public struct DictationTextBounds: Equatable, Sendable {
     public let before: String
     public let after: String
-    public init(before: String, after: String) { self.before = before; self.after = after }
+    public let selected: String
+    public init(before: String, after: String, selected: String = "") {
+        self.before = before; self.after = after; self.selected = selected
+    }
 }
 /// 発行済みの末尾を入力先で照合し、必要な範囲だけ置換する。
 public struct LocalizedTextReplacement:Equatable,Sendable {

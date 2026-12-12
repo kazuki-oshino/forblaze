@@ -70,11 +70,13 @@ public struct TextTransform: Sendable {
     }
     public init(dictionary:DictionarySnapshot) {
         let rules=dictionary.rules.map {(Array($0.source),$0.replacement,$0.replacement.enumerated().compactMap {$0.element=="、" || $0.element=="。" ? $0.offset:nil})}
+        // 長い仮表示を更新するたびに辞書全体を走査しない。各グループ内の最長一致順は維持する。
+        let byInitial = Dictionary(grouping: rules) { $0.0[0] }
         operation={ original,limit,protect in
             let input=Array(original);var index=0,output="",count=0,protected=Set<Int>()
             while index<input.count {
-                if let matched=rules.first(where: {rule in
-                    index+rule.0.count<=input.count && Array(input[index..<(index+rule.0.count)])==rule.0
+                if let matched=byInitial[input[index]]?.first(where: {rule in
+                    index+rule.0.count<=input.count && input[index..<(index+rule.0.count)].elementsEqual(rule.0)
                 }) {
                     if protect {for offset in matched.2 {protected.insert(count+offset)}}
                     count += matched.1.count;guard count<=limit else {return nil}
@@ -89,7 +91,7 @@ public struct TextTransform: Sendable {
     }
     public func apply(to original:String) -> String {operation(original,Int.max,false)?.text ?? ""}
     public func apply(to original:String,maximumCharacters:Int) -> String? {
-        guard maximumCharacters>=0,original.count<=RetentionLimits.segmentCharacters else {return nil}
+        guard maximumCharacters>=0, original.count<=RetentionLimits.recordingCharacters else {return nil}
         return operation(original,maximumCharacters,false)?.text
     }
     public func applyWithProtection(to original:String,maximumCharacters:Int)->TransformedText? {

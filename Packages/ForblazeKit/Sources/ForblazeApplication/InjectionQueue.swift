@@ -17,6 +17,7 @@ public struct TextAcknowledgment: Sendable {
     /// 論理的な末尾更新には含むが、実際には削除・再入力せず残した文字数。
     public let preservedSuffixCount:Int
     public let localizedDiagnostic:LocalizedEditDiagnostic?
+    let consumedEmptyLine: Bool
     var injectionFailure: SessionFailure {
         guard let diagnostic = localizedDiagnostic else { return .injection }
         if diagnostic.reason == .fieldCleared { return .replacementUnconfirmed }
@@ -26,7 +27,8 @@ public struct TextAcknowledgment: Sendable {
         }
         return .injection
     }
-    public init(deleted:Int,inserted:String,completed:Bool,timing:TextIssueTiming?=nil,preservedSuffixCount:Int=0,localizedDiagnostic:LocalizedEditDiagnostic?=nil) {
+    public init(deleted:Int,inserted:String,completed:Bool,timing:TextIssueTiming?=nil,preservedSuffixCount:Int=0,localizedDiagnostic:LocalizedEditDiagnostic?=nil,consumedEmptyLine:Bool=false) {
+        self.consumedEmptyLine = consumedEmptyLine
         self.deleted=deleted;self.inserted=inserted;self.completed=completed;self.timing=timing
         self.localizedDiagnostic=localizedDiagnostic
         self.preservedSuffixCount=max(0,min(preservedSuffixCount,deleted,inserted.count))
@@ -68,13 +70,16 @@ public struct TextIssueTiming:Sendable {
     private let context:InjectionContext
     private let metrics:InputLatencyMetrics?
     private let policy:InputPresentationPolicy
+    private var dictationBounds: DictationTextBounds?
+    private var previewsStopped = false
     public var onFailure:((SessionFailure)->Void)?
     public var onAcknowledgment:((TextAcknowledgment)->Void)?
     public private(set) var planner=InjectionPlanner()
     public private(set) var editablePlanner=EditableTextPlanner()
     private var pending:[Pending]=[]
     public var pendingCount:Int {pending.count}
-    public init(sink:any TextSink,clock:any SessionClock,context:InjectionContext,allows:@escaping ()->Bool,diagnostics:DiagnosticRecorder?=nil,policy:InputPresentationPolicy = .direct) {
+    public init(sink:any TextSink,clock:any SessionClock,context:InjectionContext,allows:@escaping ()->Bool,diagnostics:DiagnosticRecorder?=nil,policy:InputPresentationPolicy = .direct,dictationBounds:DictationTextBounds? = nil) {
+        self.dictationBounds = dictationBounds
         self.sink=sink;self.clock=clock;self.context=context;self.allows=allows
         self.policy=policy
         metrics=diagnostics.map {InputLatencyMetrics(diagnostics:$0,session:context.session)}
@@ -104,7 +109,14 @@ public struct TextIssueTiming:Sendable {
     public func enqueue(_ result:EditableTextSnapshot,receivedAt:Duration?=nil,handoff:Duration?=nil) {
         enqueue(.editable(result),receivedAt:receivedAt,handoff:handoff)
     }
+    // 発行中の一件は読み戻しまで終え、待機中の仮表示だけを捨てる。
+    func stopPreviews() {
+        previewsStopped = true
+        pending.removeAll { !$0.isFinal }
+        delay?.cancel()
+    }
     private func enqueue(_ content:Content,receivedAt:Duration?,handoff:Duration?) {
+        guard !previewsStopped || content.isFinal else {return}
         var result=Pending(content:content,enqueuedAt:clock.elapsed,receivedAt:receivedAt,handoff:handoff,firstPendingAt:clock.elapsed,changedAt:clock.elapsed)
         guard allows() else {pending.removeAll();return}
         if let last=pending.last,last.id==result.id {
@@ -144,14 +156,15 @@ public struct TextIssueTiming:Sendable {
                 if let assessment=plan(value) {
                     let edit=assessment.edit
                     let acknowledgment:TextAcknowledgment
-                    if edit.deleteCount==0,edit.insertion.isEmpty {
-                        // 文字が変わらない確定通知もplannerへ渡し、区間だけを閉じる。
+                    // 同じ文でも、確定時は入力欄に残っていることを照合してから区間を閉じる。
+                    let verifyFinal = value.isFinal && edit.localized?.dictationBounds != nil
+                    if !verifyFinal, edit.deleteCount==0,edit.insertion.isEmpty {
                         acknowledgment = .init(deleted:0,inserted:"",completed:true)
                     } else {
                         let startedAt=clock.elapsed
                         let previousIssueEnd=lastIssueAt
                         var destination = context
-                        if value.content.flushesWaiting, edit.deleteCount > 0 {
+                        if dictationBounds == nil, value.content.flushesWaiting, edit.deleteCount > 0 {
                             let issued = value.id == nil ? editablePlanner.issued : planner.issued
                             destination.finalRevision = (String(issued.suffix(edit.deleteCount)), committedUTF16 + issued.utf16.count)
                         }
@@ -167,6 +180,9 @@ public struct TextIssueTiming:Sendable {
                     // 取消直前までに発行済みの文字も、コピー用の記録へ反映する。
                     onAcknowledgment?(acknowledgment)
                     guard !Task.isCancelled,revision==generation,allows() else {break}
+                    if acknowledgment.completed, acknowledgment.consumedEmptyLine {
+                        dictationBounds = .init(before: "", after: "")
+                    }
                     switch value.content {
                     case .segment(let value):
                         if value.isFinal, acknowledgment.completed {
@@ -177,6 +193,12 @@ public struct TextIssueTiming:Sendable {
                     case .editable(let value):editablePlanner.acknowledge(value,deleted:acknowledgment.deleted,inserted:acknowledgment.inserted,completed:acknowledgment.completed)
                     }
                     if !acknowledgment.completed {
+                        // 仮表示の遅延や非対応で録音を止めない。最後にもう一度本文を照合する。
+                        if dictationBounds != nil, !value.isFinal {
+                            stopPreviews()
+                            inFlight=nil
+                            continue
+                        }
                         fail(value.content.flushesWaiting ? acknowledgment.injectionFailure : .injection)
                         break
                     }
@@ -197,7 +219,7 @@ public struct TextIssueTiming:Sendable {
     private func plan(_ value:Pending)->TextEditAssessment? {
         switch value.content {
         case .segment(let value):planner.planWithAssessment(value)
-        case .editable(let value):editablePlanner.planWithAssessment(value)
+        case .editable(let value):editablePlanner.planWithAssessment(value, bounds:dictationBounds)
         }
     }
     private func fail(_ reason: SessionFailure = .injection) {invalidate();onFailure?(reason)}

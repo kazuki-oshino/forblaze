@@ -23,7 +23,7 @@ struct ApplePreviewTranscript {
 
     mutating func append(_ result:RecognitionResult) -> RecognitionResult? {
         let text=prefix+result.text
-        guard text.count<=RetentionLimits.segmentCharacters else {return nil}
+        guard text.count<=RetentionLimits.recordingCharacters else {return nil}
         if result.isFinal {prefix=text}
         return .init(session:result.session,segment:segment,range:.init(0,result.range.end),
                      text:text,isFinal:false,emittedAt:result.emittedAt)

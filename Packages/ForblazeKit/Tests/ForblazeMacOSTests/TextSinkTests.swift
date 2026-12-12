@@ -27,7 +27,7 @@ import ForblazeApplication
     var calls:[TextStroke]=[]
     var afterPost:(()->Void)?
     var failAt:Int?
-    func post(_ stroke:TextStroke) -> Bool {
+    func post(_ stroke:TextStroke, to target:Int32?) -> Bool {
         if calls.count==failAt {return false}
         calls.append(stroke);afterPost?();return true
     }

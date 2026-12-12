@@ -14,8 +14,17 @@ public struct EditableTextPlanner:Sendable {
     public func plan(_ value:EditableTextSnapshot)->TextEdit? {
         planWithAssessment(value)?.edit
     }
-    public func planWithAssessment(_ value:EditableTextSnapshot)->TextEditAssessment? {
-        closed ? nil:InjectionPlanner.assessDifference(from:issued,to:value.text)
+    public func planWithAssessment(_ value:EditableTextSnapshot, bounds:DictationTextBounds? = nil)->TextEditAssessment? {
+        guard !closed else {return nil}
+        let assessment = InjectionPlanner.assessDifference(from:issued,to:value.text)
+        guard let bounds else {return assessment}
+        // 追記でも既存の本文と発行済みの全文を照合し、変わった末尾だけを一度で置き換える。
+        let edit = assessment.edit
+        let retained = issued.dropLast(edit.deleteCount)
+        let change = LocalizedTextReplacement(
+            expectedTail: String(issued.suffix(edit.deleteCount)), replacement: edit.insertion, preservedSuffix: "",
+            dictationBounds: .init(before: bounds.before + retained, after: bounds.after, selected: bounds.selected))
+        return .init(edit: .init(deleteCount: edit.deleteCount, insertion: edit.insertion, localized: change), eligibility: .eligible)
     }
     public mutating func acknowledge(_ value:EditableTextSnapshot,deleted:Int,inserted:String,completed:Bool) {
         guard let edit=plan(value),deleted>=0,deleted<=edit.deleteCount,edit.insertion.hasPrefix(inserted),

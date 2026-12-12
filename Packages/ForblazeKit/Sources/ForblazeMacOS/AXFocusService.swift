@@ -264,8 +264,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard !editing else {return .init(.stopped(issued:false),diagnostic:.init(stage:.validation,reason:.busy))}
         editing=true;defer {editing=false}
         editProgress = .init()
-        func report(_ outcome:LocalizedReplacementOutcome)->LocalizedReplacementReport {
-            .init(outcome,diagnostic:.init(stage:editProgress.stage,reason:editProgress.reason,waits:editProgress.waits,issued:editProgress.issued,fallbackAllowed:outcome == .unavailable))
+        func report(_ outcome:LocalizedReplacementOutcome, consumedEmptyLine:Bool=false)->LocalizedReplacementReport {
+            .init(outcome,diagnostic:.init(stage:editProgress.stage,reason:editProgress.reason,waits:editProgress.waits,issued:editProgress.issued,fallbackAllowed:outcome == .unavailable),consumedEmptyLine:consumedEmptyLine)
         }
         func stopped()->LocalizedReplacementReport {report(.stopped(issued:editProgress.issued))}
         func currentElement() async -> Access.Element? {
@@ -302,14 +302,15 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
                state.selectedText.isEmpty { return .fieldCleared }
             return .textMismatch
         }
+        let maxWaits = change.dictationBounds == nil ? 5 : 20
         func confirmSelection(from previous:AccessibleTextState,to expected:AccessibleTextState) async -> Bool {
-            for attempt in 0..<6 {
+            for attempt in 0...maxWaits {
                 guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return false}
                 if actual.matches(expected) {return true}
                 guard actual.value.utf16.elementsEqual(expected.value.utf16) else {editProgress.reason = mismatchReason(actual);return false}
                 guard actual.selection==previous.selection || actual.selection==expected.selection,
                       actual.selectedText.utf16.elementsEqual(previous.selectedText.utf16) || actual.selectedText.utf16.elementsEqual(expected.selectedText.utf16) else {editProgress.reason = .selectionMismatch;return false}
-                guard attempt<5 else {editProgress.reason = .timeout;return false}
+                guard attempt<maxWaits else {editProgress.reason = .timeout;return false}
                 guard await wait() else {return false}
             }
             return false
@@ -342,16 +343,27 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             return report(.applied)
         }
         // 選択を一度でも変更した後は、Backspace経路へ戻さない。
-        editProgress.stage = .selection
-        guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
-        guard access.select(plan.selected.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
-        editProgress.stage = .selectionReadback
-        guard await confirmSelection(from:plan.original,to:plan.selected) else {return stopped()}
+        if plan.selected.selection != plan.original.selection {
+            editProgress.stage = .selection
+            guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
+            guard access.select(plan.selected.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
+            editProgress.stage = .selectionReadback
+            guard await confirmSelection(from:plan.original,to:plan.selected) else {return stopped()}
+        }
         editProgress.stage = .publication
         guard await emit() else {editProgress.reason = .publicationFailed;return stopped()}
         editProgress.issued=true;editProgress.stage = .replacementReadback
-        for attempt in 0..<6 {
+        // 空段落の <br> がAXで改行として見え、最初の入力と同時に消えるエディタがある。
+        // 実際の改行と区別するため、発行前には取り除かず、発行後に本文とカーソルを確認する。
+        let mayConsumeEmptyLine = change.dictationBounds != nil && plan.original.value == "\n"
+            && plan.original.selection == NSRange(location: 0, length: 0) && !change.replacement.isEmpty
+        for attempt in 0...maxWaits {
             guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
+            let lostEmptyLine = mayConsumeEmptyLine && actual.value.utf16.elementsEqual(change.replacement.utf16)
+            if lostEmptyLine, actual.selection == plan.replaced.selection, actual.selectedText.isEmpty {
+                editProgress.stage = .finished
+                return report(.applied, consumedEmptyLine: true)
+            }
             if actual.matches(plan.replaced) {
                 if plan.restored.selection == plan.replaced.selection {
                     editProgress.stage = .finished
@@ -366,8 +378,17 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
                 guard await confirmSelection(from:plan.replaced,to:plan.restored) else {return stopped()}
                 editProgress.stage = .finished;return report(.applied)
             }
-            guard actual.matches(plan.selected) else {editProgress.reason = mismatchReason(actual);return stopped()}
-            guard attempt<5 else {editProgress.reason = .timeout;return stopped()}
+            // Webの入力欄では本文と選択位置が別のタイミングで更新されることがある。
+            // 発行前後の値の組み合わせだけを待ち、再発行はしない。
+            if change.dictationBounds != nil {
+                guard lostEmptyLine || actual.value.utf16.elementsEqual(plan.selected.value.utf16) || actual.value.utf16.elementsEqual(plan.replaced.value.utf16),
+                      actual.selection == plan.selected.selection || actual.selection == plan.replaced.selection,
+                      actual.selectedText.isEmpty || actual.selectedText.utf16.elementsEqual(plan.selected.selectedText.utf16)
+                else {editProgress.reason = mismatchReason(actual);return stopped()}
+            } else if !actual.matches(plan.selected) {
+                editProgress.reason = mismatchReason(actual);return stopped()
+            }
+            guard attempt<maxWaits else {editProgress.reason = .timeout;return stopped()}
             guard await wait() else {return stopped()}
         }
         editProgress.reason = .timeout;return stopped()
@@ -398,8 +419,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
     public func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? {
         guard isCurrent(context),
               let state = await probe.textState(for: context.target, requiringSelectableRange: true),
-              let selection = Range(state.selection, in: state.value) else { return nil }
-        return .init(before: String(state.value[..<selection.lowerBound]), after: String(state.value[selection.upperBound...]))
+              isCurrent(context), let selection = Range(state.selection, in: state.value),
+              state.value[selection].utf16.elementsEqual(state.selectedText.utf16) else { return nil }
+        return .init(before: String(state.value[..<selection.lowerBound]), after: String(state.value[selection.upperBound...]),
+                     selected: state.selectedText)
     }
     func captureTextState(context:InjectionContext) async -> AccessibleTextState? {
         guard isCurrent(context) else {return nil}

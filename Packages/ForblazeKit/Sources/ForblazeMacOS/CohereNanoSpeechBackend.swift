@@ -33,6 +33,7 @@ import ForblazeCore
     private var output:AsyncThrowingStream<RecognitionResult,Error>.Continuation?
     private var collection:Task<[Float],Error>?
     private var previewTask:Task<Void,Never>?
+    private var finalizer: CohereFinalizer?
     private var preview=Preview(nextSample:firstPreviewSamples)
     private var active:SessionID?
     private var segment=SegmentID()
@@ -47,6 +48,7 @@ import ForblazeCore
         let input=AsyncThrowingStream<AudioSamples,Error>.makeStream(bufferingPolicy:.bufferingOldest(32))
         let result=AsyncThrowingStream<RecognitionResult,Error>.makeStream(bufferingPolicy:.bufferingNewest(1))
         rawPeak.reset()
+        finalizer = CohereFinalizer(transcribe: transcribe)
         active=session;samples=input.continuation;output=result.continuation
         segment=SegmentID();preview=Preview(nextSample:Self.firstPreviewSamples)
         collection=Task { [weak self] in
@@ -74,7 +76,16 @@ import ForblazeCore
     }
 
     private func schedulePreview(_ pcm:[Float],session:SessionID) {
-        guard active==session,accepting.isOpen,previewTask==nil,pcm.count>=preview.nextSample else {return}
+        guard active==session,accepting.isOpen,previewTask==nil,let finalizer else {return}
+        // Nanoは仮表示にも同じモデルを使う。先読み中は二重起動しない。
+        finalizer.advance(pcm)
+        guard !finalizer.isBusy else {return}
+        if finalizer.consumed > preview.startSample {
+            preview.startSample = finalizer.consumed
+            preview.nextSample = finalizer.consumed + Self.firstPreviewSamples
+            preview.prefix = finalizer.prefix
+        }
+        guard pcm.count>=preview.nextSample else {return}
         let limit=preview.startSample+Self.previewWindowSamples
         let end=min(pcm.count,limit)
         let audio=Array(pcm[preview.startSample..<end])
@@ -85,9 +96,8 @@ import ForblazeCore
             let text=try? await transcribe(audio)
             guard !Task.isCancelled,let self,self.active==session,self.accepting.isOpen else {return}
             if let text,!text.isEmpty {
-                let separator=Self.isASCIIWordCharacter(self.preview.prefix.last) && Self.isASCIIWordCharacter(text.first) ? " " : ""
-                let snapshot=self.preview.prefix+separator+text
-                if snapshot != self.preview.latest,snapshot.count<=RetentionLimits.segmentCharacters {
+                let snapshot=CohereFinalizer.join(self.preview.prefix, text)
+                if snapshot != self.preview.latest,snapshot.count<=RetentionLimits.recordingCharacters {
                     self.preview.latest=snapshot
                     let range=AudioRange(0,Double(end)/Double(Self.sampleRate))
                     self.output?.yield(.init(session:session,segment:self.segment,range:range,text:snapshot,isFinal:false,emittedAt:self.clock.elapsed))
@@ -100,11 +110,6 @@ import ForblazeCore
                 self.preview.nextSample=end+Self.firstPreviewSamples
             }
         }
-    }
-
-    private static func isASCIIWordCharacter(_ character:Character?) -> Bool {
-        guard let character else {return false}
-        return character.isASCII && (character.isLetter || character.isNumber)
     }
 
     func startCapture(bufferSize:SpeechBufferSize) throws {
@@ -124,17 +129,17 @@ import ForblazeCore
     }
 
     func finalize() async throws {
-        guard let session=active,let output,let collection else {return}
+        guard let session=active,let output,let collection,let finalizer else {return}
         defer {output.finish()}
         let pcm=try await collection.value
         // 同じモデル上で仮表示と確定の推論を重ねない。
         await previewTask?.value
         try Task.checkCancellation()
         guard active==session,pcm.count>=160 else {return}
-        let text=try await transcribe(pcm)
+        let text=try await finalizer.finish(pcm)
         try Task.checkCancellation()
         guard active==session,!text.isEmpty || !preview.latest.isEmpty else {return}
-        guard text.count<=RetentionLimits.segmentCharacters else {throw SessionFailure.recognition}
+        guard text.count<=RetentionLimits.recordingCharacters else {throw SessionFailure.recognition}
         let range=AudioRange(0,Double(pcm.count)/Double(Self.sampleRate))
         output.yield(.init(session:session,segment:segment,range:range,text:text,isFinal:true,emittedAt:clock.elapsed))
     }
@@ -142,6 +147,7 @@ import ForblazeCore
     func cancel() async {
         active=nil;closeInput()
         collection?.cancel()
+        await finalizer?.cancel();finalizer=nil
         samples?.finish();output?.finish()
         _=await collection?.result
         await previewTask?.value

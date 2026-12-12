@@ -19,6 +19,9 @@ private final class RangeAccess:FocusAccessibilityAccess {
         var capabilityReads=0
         var selections:[NSRange]=[]
         var posts=0
+        var postDelay=0
+        var postCaretLag=false
+        var consumesEmptyLine=false
         var authorized=true
         var revokeAfterSelection=false
         var changeFocusAfterSelection=false
@@ -83,8 +86,14 @@ private final class RangeAccess:FocusAccessibilityAccess {
     func post(_ replacement:String) -> Bool {
         state.withLock {value in
             value.posts += 1
-            let text=(value.text.value as NSString).replacingCharacters(in:value.text.selection,with:replacement)
+            value.pendingReadback = value.text
+            value.pendingReadbackCount = value.postDelay
+            let original = value.consumesEmptyLine && value.text.value == "\n" ? "" : value.text.value
+            let text=(original as NSString).replacingCharacters(in:value.text.selection,with:replacement)
             value.text = .init(value:text,selection:NSRange(location:value.text.selection.location+replacement.utf16.count,length:0),selectedText:"")
+            if value.postCaretLag, let previous = value.pendingReadback {
+                value.pendingReadback = .init(value:text, selection:previous.selection, selectedText:previous.selectedText)
+            }
             if value.revokeAfterPost {value.authorized=false}
             if value.mutateAfterPost {value.text = .init(value:"外部の編集",selection:NSRange(location:5,length:0),selectedText:"")}
             return true
@@ -108,7 +117,9 @@ private final class LastMomentFocusProbe:FocusProbe {
     let board: NSPasteboard
     var calls: [TextStroke] = []
     init(access: RangeAccess, board: NSPasteboard) { self.access = access; self.board = board }
-    func post(_ stroke: TextStroke) -> Bool {
+    var targets: [Int32?] = []
+    func post(_ stroke: TextStroke, to target: Int32?) -> Bool {
+        targets.append(target)
         calls.append(stroke)
         switch stroke {
         case .unicode(let text): return access.post(text)
@@ -129,10 +140,10 @@ private final class LastMomentFocusProbe:FocusProbe {
 
 struct LocalizedReplacementTests {
     @MainActor @Test(arguments: [false, true])
-    func cohereRecordingKeyPastesTheFinalTextOnce(regardlessOfRangeSupport: Bool) async throws {
+    func coherePreviewsOnlyWithVerifiedRangeAndCommitsOnce(selectable: Bool) async throws {
         let before = "前の文🙂", after = "後ろの文"
         let access = RangeAccess(text: before + after, caret: before.utf16.count)
-        access.state.withLock { $0.settable = regardlessOfRangeSupport }
+        access.state.withLock { $0.settable = selectable }
         let clock = MonotonicSessionClock()
         let focus = AXFocusService(probe: NativeFocusProbe(access: access), process: { 1 }, clock: clock)
         let board = NSPasteboard.withUniqueName()
@@ -150,7 +161,9 @@ struct LocalizedReplacementTests {
         _ = state.handle(.prepared(id, epoch)); input.update(state)
         input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中結果", isFinal: false))
         await input.drain()
-        #expect(poster.calls.isEmpty)
+        #expect(poster.calls == (selectable ? [.unicode("途中結果")] : []))
+        #expect(access.state.withLock { $0.text.value } == before + (selectable ? "途中結果" : "") + after)
+        poster.calls.removeAll()
 
         _ = state.handle(.toggle(SessionID())); input.update(state)
         input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "停止直後の途中結果", isFinal: false))
@@ -159,9 +172,127 @@ struct LocalizedReplacementTests {
         try await input.publishFinalText()
         await input.drain()
         #expect(poster.calls == [.paste(1)])
-        #expect(access.state.withLock { $0.text.value == before + final + after && $0.selections.isEmpty })
+        #expect(access.state.withLock { $0.text.value == before + final + after })
+        #expect(access.state.withLock { $0.selections } == (selectable ? [.init(location: before.utf16.count, length: 4)] : []))
         #expect(board.string(forType: .string) == "元のコピー")
         await input.close()
+    }
+
+    enum InlineChange: CaseIterable { case append, correction, movedCaret, manualEdit, sent, selectionLost, same, delayed, caretLag, sentSame }
+
+    @MainActor @Test(arguments: InlineChange.allCases)
+    func cohereChecksTheWholeDraftEvenForAppends(change: InlineChange) async throws {
+        let access = RangeAccess(text: "", caret: 0)
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
+        let board = NSPasteboard.withUniqueName(), directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let input = LiveInputSession(focus: focus, dictionary: FileDictionaryStore(directory: directory), sink: sink, clock: clock)
+        input.defersPublicationUntilStop = { true }
+        var state = SessionState()
+        let id = SessionID(), segment = SegmentID()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        func receive(_ text: String, final: Bool = false) {
+            input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: text, isFinal: final))
+        }
+        var failed = false
+        input.onFailure = { _, _ in failed = true }
+        let draft = "明日🙂会議"
+        receive("明日🙂"); await input.drain()
+        receive(draft); await input.drain()
+        #expect(poster.calls == [.unicode("明日🙂"), .unicode("会議")])
+        #expect(access.state.withLock { $0.selections.isEmpty && $0.text.value == draft })
+        poster.calls.removeAll()
+        let final = change == .correction ? "明日🙂お休み" : (change == .same || change == .sentSame) ? draft : draft + "です。"
+        access.state.withLock { value in
+            switch change {
+            case .movedCaret: value.text = .init(value: draft, selection: .init(location: 0, length: 0), selectedText: "")
+            case .manualEdit: value.text = .init(value: "今日🙂会議", selection: value.text.selection, selectedText: "")
+            case .sent, .sentSame: value.text = .init(value: "", selection: .init(location: 0, length: 0), selectedText: "")
+            case .selectionLost: value.settable = false
+            case .delayed: value.postDelay = 9
+            case .caretLag: value.postDelay = 4; value.postCaretLag = true
+            default: break
+            }
+        }
+        let previous = access.state.withLock { $0.text }
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        receive(final, final: true)
+        try await input.publishFinalText()
+        await input.drain()
+        switch change {
+        case .append, .delayed, .caretLag, .correction, .same:
+            #expect(!failed)
+            #expect(access.state.withLock { $0.text.value } == final)
+            #expect(poster.calls == (change == .same ? [] : [.unicode(change == .correction ? "お休み" : "です。")]))
+        default:
+            #expect(failed)
+            #expect(poster.calls.isEmpty)
+            #expect(access.state.withLock { $0.text.matches(previous) && $0.selections.isEmpty })
+        }
+        await input.close()
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func selectedTextIsKeptUntilFinalAndCheckedAgain(changed: Bool) async throws {
+        let access = RangeAccess(text: "前元の文後", caret: 1)
+        access.state.withLock { $0.text = .init(value: $0.text.value, selection: .init(location: 1, length: 3), selectedText: "元の文") }
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
+        let board = NSPasteboard.withUniqueName(), directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let input = LiveInputSession(focus: focus, dictionary: FileDictionaryStore(directory: directory), sink: sink, clock: clock)
+        input.defersPublicationUntilStop = { true }
+        let id = SessionID(), segment = SegmentID()
+        var state = SessionState()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中", isFinal: false))
+        await input.drain()
+        #expect(poster.calls.isEmpty)
+        if changed {
+            access.state.withLock { $0.text = .init(value: "前手修正後", selection: $0.text.selection, selectedText: "手修正") }
+        }
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: "確定", isFinal: true))
+        try await input.publishFinalText()
+        await input.drain()
+        #expect(poster.calls.count == (changed ? 0 : 1))
+        #expect(access.state.withLock { $0.text.value } == (changed ? "前手修正後" : "前確定後"))
+        await input.close()
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func emptyParagraphCanLoseItsPlaceholderWithoutLosingTheDraft(placeholder: Bool) async throws {
+        let access = RangeAccess(text: "\n", caret: 0)
+        access.state.withLock { $0.consumesEmptyLine = placeholder }
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
+        let snapshot = await focus.prepare()
+        let context = InjectionContext(session: SessionID(), epoch: snapshot.epoch, target: try #require(snapshot.target.id))
+        let board = NSPasteboard.withUniqueName()
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let bounds = try #require(await focus.dictationBounds(in: context))
+        let queue = InjectionQueue(sink: sink, clock: clock, context: context, allows: { true }, dictationBounds: bounds)
+        var failed = false
+        queue.onFailure = { _ in failed = true }
+        for text in ["途中", "途中結果", "確定した文章"] {
+            queue.enqueue(EditableTextSnapshot(text: text, closesEditing: text == "確定した文章"))
+            await queue.drain()
+            #expect(access.state.withLock { $0.text.value } == text + (placeholder ? "" : "\n"))
+        }
+        #expect(!failed && queue.editablePlanner.closed)
+        #expect(poster.targets == [1,1,1])
+        #expect(poster.calls == [.unicode("途中"), .unicode("結果"), .unicode("確定した文章")])
+        await focus.stop()
     }
 
     @MainActor @Test(arguments: [false, true], [false, true])

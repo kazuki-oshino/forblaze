@@ -39,7 +39,8 @@ import ForblazeApplication
         session.onChange={ [weak self] state in
             guard let self else {return}
             if state.phase == .idle {self.restoreOutputVolume()}
-            self.model.update(state:state,preview:usesCohere() ? self.session.preview:nil,canCopyRecovery:input?.hasRecoveryText ?? false)
+            let showPreview = usesCohere() && input?.previewsInField != true && state.phase != .preparing
+            self.model.update(state:state,preview:showPreview ? self.session.preview:nil,canCopyRecovery:input?.hasRecoveryText ?? false)
             self.onChange?()
         }
         session.onStarted={ [weak self] id in

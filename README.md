@@ -46,16 +46,20 @@ just run
 | モデル | 録音中 | 停止後 | アプリ内の初回ダウンロード |
 | --- | --- | --- | --- |
 | Apple | Appleで入力欄に仮表示 | Appleで確定 | macOSが日本語モデルを必要に応じて取得 |
-| [Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) | Nanoの途中結果をパネルに表示 | Nanoが録音全体を認識して入力 | 約530 MB |
-| [Cohere Transcribe 2（通常版）](https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml) | Appleの途中結果をパネルに表示 | 通常版が録音全体を認識して入力 | 約4.26 GB |
-| [Cohere Transcribe 2（speech.cpp）](https://github.com/nyosegawa/speech.cpp) | Appleの途中結果をパネルに表示 | 通常版のQ8_0量子化モデルをspeech.cppで実行して入力 | 約2.29 GB |
-| [Cohere Transcribe 2 Nano（speech.cpp）](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-nano-GGUF) | Appleの途中結果をパネルに表示 | NanoのQ8_0量子化モデルをspeech.cppで実行して入力 | 約493 MB |
+| [Cohere Transcribe 2 Nano](https://huggingface.co/FluidInference/cohere-transcribe-2.0-nano-coreml) | Nanoで入力欄に仮表示 | Nanoで確定 | 約530 MB |
+| [Cohere Transcribe 2（通常版）](https://huggingface.co/FluidInference/cohere-transcribe-2.0-coreml) | Appleで入力欄に仮表示 | 通常版で確定 | 約4.26 GB |
+| [Cohere Transcribe 2（speech.cpp）](https://github.com/nyosegawa/speech.cpp) | Appleで入力欄に仮表示 | 通常版のQ8_0量子化モデルで確定 | 約2.29 GB |
+| [Cohere Transcribe 2 Nano（speech.cpp）](https://huggingface.co/sakasegawa/cohere-transcribe-2.0-nano-GGUF) | Appleで入力欄に仮表示 | NanoのQ8_0量子化モデルで確定 | 約493 MB |
 
 Cohereを初めて使うときは、使いたいモデルを選び「ダウンロード」を押す。「準備完了」になれば、音声認識はこのMacで完結する。
-Cohereで録音キーを押して停止すると、確定文を入力欄へ一度貼り付ける。手入力や入力先の切り替えで停止したときは、確定後に「認識結果をコピー」を使える。
+Cohereは入力欄の本文とカーソル位置を確認しながら途中結果を表示する。録音キーで停止すると、仮表示と確定文で異なる部分から末尾までを一度に差し替える。長い録音では、発話の合間にまとまった無音があればそこまでを録音中に認識しておく。先読みが失敗した場合は、停止後に録音全体を認識する。
+
+- 文字を選択している場合や、置換範囲を確認できない欄では、途中結果をパネルに表示する。停止時に確定文だけを入力する。
+- 手入力や入力先の切り替えで停止した場合は、それ以上書き換えず、確定後に「認識結果をコピー」を使える。反映を確認できない場合も、自動で貼り直さずコピーできるようにする。
+
 Apple・通常版・speech.cpp版では、macOSの音声認識の許可が必要。日本語モデルが未導入の場合は録音開始時にmacOSが取得する。
 Cohereを選んだときは録音が10分の上限に達すると中断する。個人辞書の置換はどのモデルでも使える。
-speech.cppの通常版とNano版では、音声入力の設定で「言いよどみや繰り返しを省く」をオンにすると、録音停止後の認識にCohereのクリーンモードを使う。初期設定はオフ。
+speech.cppの通常版とNano版では、音声入力の設定で「言いよどみや繰り返しを省く」をオンにすると、確定文の認識にCohereのクリーンモードを使う。初期設定はオフ。
 
 ## 句読点補正
 

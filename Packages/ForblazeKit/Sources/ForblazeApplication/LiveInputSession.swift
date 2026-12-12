@@ -10,9 +10,11 @@ import ForblazeCore
     private let diagnostics:DiagnosticRecorder?
     private var clipboardText:String?
     private var latestRecognitionText:String?
-    private var finalOnlyText:String?
+    private var bufferedFinalText:String?
+    public private(set) var previewsInField = false
+    /// 録音全体で一つの確定結果が届く。照合可能な入力欄では途中結果も同じ区間に仮表示する。
     public var defersPublicationUntilStop: () -> Bool = { false }
-    private(set) var defersPublication = false
+    private(set) var usesRecordingFinal = false
     private var recoveryText:String?
     public var hasRecoveryText:Bool {clipboard != nil && recoveryText != nil}
     private var punctuation:LivePunctuationSession?
@@ -43,9 +45,12 @@ import ForblazeCore
         }
     }
     public func update(_ state:SessionState) {
+        if previewsInField, state.phase == .finishing, self.state.phase == .listening {
+            queue?.stopPreviews()
+        }
         if state.phase == .preparing,self.state.phase != .preparing {recoveryText=nil}
         if state.phase == .stopping,self.state.phase == .listening || self.state.phase == .finishing,clipboard != nil {
-            if defersPublication, state.finishesForRecovery || state.lastError == .injection || state.lastError == .replacementUnconfirmed {
+            if usesRecordingFinal, state.finishesForRecovery || state.lastError != nil {
                 recoveryText = latestRecognitionText
             } else if case .target=state.lastError {
                 let outstanding=queue?.interruptedText ?? ""
@@ -66,10 +71,16 @@ import ForblazeCore
         let target=await focus.prepare();try Task.checkCancellation()
         if let issue=target.inputIssue {throw SessionFailure.target(issue)}
         guard let id=target.target.id else {throw SessionFailure.target(.unavailable)}
-        defersPublication = defersPublicationUntilStop()
-        if defersPublication {finalOnlyText=""}
-        else if case .finalOnly=target.target.capability {finalOnlyText=""}
-        let context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:finalOnlyText != nil);self.context=context
+        usesRecordingFinal = defersPublicationUntilStop()
+        if usesRecordingFinal {bufferedFinalText=""}
+        else if case .finalOnly=target.target.capability {bufferedFinalText=""}
+        let destination = InjectionContext(session:session,epoch:target.epoch,target:id)
+        let bounds = usesRecordingFinal && target.target.capability == .editable
+            ? await focus.dictationBounds(in: destination) : nil
+        try Task.checkCancellation()
+        previewsInField = bounds?.selected.isEmpty == true
+        let context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:bufferedFinalText != nil && bounds == nil)
+        self.context=context
         focus.start()
         let snapshot=try await dictionary.load();try Task.checkCancellation()
         guard self.context?.session==session else {throw CancellationError()}
@@ -80,15 +91,23 @@ import ForblazeCore
         queue=InjectionQueue(sink:sink,clock:clock,context:context,allows:{ [weak self] in
             guard let self else {return false}
             return self.context?.session==session && self.state.allows(session,context.epoch)
-        },diagnostics:diagnostics,policy:policy)
+        },diagnostics:diagnostics,policy:policy,dictationBounds:bounds)
         queue?.onFailure={ [weak self] reason in self?.onFailure?(session,reason) }
-        queue?.onAcknowledgment={ [weak self] acknowledgment in
-            guard let self, self.clipboardText != nil else { return }
+        queue?.onAcknowledgment={ [weak self, usesRecordingFinal] acknowledgment in
+            guard let self else { return }
+            if usesRecordingFinal {
+                if !acknowledgment.completed, self.context?.session == session, self.state.phase == .listening {
+                    self.previewsInField = false
+                    self.onPreview?(String((self.latestRecognitionText ?? "").suffix(RetentionLimits.previewCharacters)))
+                }
+                return
+            }
+            guard self.clipboardText != nil else { return }
             // 認識結果ではなく発行済みの差分を重ね、辞書・句読点補正と部分発行を含める。
             self.clipboardText?.removeLast(acknowledgment.deleted)
             self.clipboardText?.append(contentsOf:acknowledgment.inserted)
         }
-        if finalOnlyText==nil,punctuationEnabled(),let punctuationService,let queue {
+        if bufferedFinalText==nil,punctuationEnabled(),let punctuationService,let queue {
             punctuation=LivePunctuationSession(service:punctuationService,clock:clock,queue:queue,allows:{ [weak self] in
                 guard let self else {return false}
                 return self.context?.session==session && self.state.allows(session,context.epoch)
@@ -107,19 +126,31 @@ import ForblazeCore
     }
     public func receive(_ result:RecognitionResult) {
         guard let context,result.session==context.session,state.session==result.session else {return}
-        let canSaveFinal = defersPublication && state.phase == .finishing && state.finishesForRecovery && result.isFinal
+        let canSaveFinal = usesRecordingFinal && state.phase == .finishing && state.finishesForRecovery && result.isFinal
         guard canSaveFinal || state.allows(result.session,context.epoch) else {return}
-        guard result.isFinal || finalOnlyText == nil else {return}
+        guard result.isFinal || bufferedFinalText == nil || (previewsInField && state.phase == .listening) else {return}
         let receivedAt=clock.elapsed
         let handoff=result.emittedAt.flatMap {$0<=receivedAt ? receivedAt-$0:nil}
         let corrected:TransformedText?
         if punctuation != nil {corrected=transform.applyWithProtection(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters)}
-        else {corrected=transform.apply(to:result.text,maximumCharacters:RetentionLimits.segmentCharacters).map {TransformedText(text:$0)}}
-        guard let corrected else {onFailure?(result.session,.injection);return}
-        if let buffered=finalOnlyText {
-            guard buffered.count+corrected.text.count<=RetentionLimits.segmentCharacters*2 else {onFailure?(result.session,.injection);return}
-            finalOnlyText=buffered+corrected.text
-            if clipboard != nil,finalOnlyText?.isEmpty==false {latestRecognitionText=finalOnlyText}
+        else {
+            let limit = usesRecordingFinal ? RetentionLimits.recordingCharacters : RetentionLimits.segmentCharacters
+            corrected = transform.apply(to:result.text,maximumCharacters:limit).map {TransformedText(text:$0)}
+        }
+        guard let corrected else {
+            if result.isFinal || !previewsInField {onFailure?(result.session,.injection)}
+            return
+        }
+        if previewsInField, !result.isFinal {
+            guard !corrected.text.isEmpty else {return}
+            latestRecognitionText=corrected.text
+            queue?.enqueue(EditableTextSnapshot(text:corrected.text),receivedAt:receivedAt,handoff:handoff)
+            return
+        }
+        if let buffered=bufferedFinalText {
+            guard buffered.count+corrected.text.count<=RetentionLimits.recordingCharacters else {onFailure?(result.session,.injection);return}
+            bufferedFinalText=buffered+corrected.text
+            if bufferedFinalText?.isEmpty==false {latestRecognitionText=bufferedFinalText}
             return
         }
         if clipboard != nil,!corrected.text.isEmpty {latestRecognitionText=corrected.text}
@@ -128,16 +159,22 @@ import ForblazeCore
     }
     func publishFinalText() async throws {
         guard let context, state.phase == .finishing else { return }
-        guard let text = finalOnlyText, !text.isEmpty, !state.finishesForRecovery else { return }
+        guard let text = bufferedFinalText, !text.isEmpty, !state.finishesForRecovery else { return }
         _ = try await confirm()
         guard state.allows(context.session, context.epoch) else { return }
-        finalOnlyText = ""
+        bufferedFinalText = ""
         queue?.enqueue(EditableTextSnapshot(text:text,closesEditing:true,isRecognitionFinal:true))
     }
-    public func drain() async {await punctuation?.finish();await queue?.drain()}
+    public func drain() async {
+        await punctuation?.finish()
+        await queue?.drain()
+        if usesRecordingFinal, clipboardText != nil, queue?.editablePlanner.closed == true {
+            clipboardText = latestRecognitionText
+        }
+    }
     public func close() async {
-        recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil;finalOnlyText=nil
-        defersPublication = false
+        recognitionVocabulary=RecognitionVocabulary();latestRecognitionText=nil;bufferedFinalText=nil
+        usesRecordingFinal = false;previewsInField = false
         context=nil;punctuation?.invalidate()
         await queue?.close();await punctuation?.close();punctuation=nil;queue=nil;transform=TextTransform {$0}
         await focus.stop()

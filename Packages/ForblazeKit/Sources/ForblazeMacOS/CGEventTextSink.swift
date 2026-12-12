@@ -3,9 +3,9 @@ import CoreGraphics
 import ForblazeCore
 import ForblazeApplication
 enum TextStroke:Equatable {case backspace,unicode(String),paste(Int32)}
-@MainActor protocol TextEventPoster:AnyObject {func post(_ stroke:TextStroke) -> Bool}
+@MainActor protocol TextEventPoster:AnyObject {func post(_ stroke:TextStroke, to target:Int32?) -> Bool}
 @MainActor private final class NativeTextEventPoster:TextEventPoster {
-    func post(_ stroke:TextStroke) -> Bool {
+    func post(_ stroke:TextStroke, to target:Int32?) -> Bool {
         let code:CGKeyCode
         switch stroke {case .backspace:code=51;case .unicode:code=0;case .paste:code=9}
         guard let down=CGEvent(keyboardEventSource:nil,virtualKey:code,keyDown:true),
@@ -20,6 +20,8 @@ enum TextStroke:Equatable {case backspace,unicode(String),paste(Int32)}
         if case .paste(let process)=stroke {
             down.flags = .maskCommand;up.flags = .maskCommand
             down.postToPid(process);up.postToPid(process)
+        } else if let target {
+            down.postToPid(target);up.postToPid(target)
         } else {
             down.post(tap:.cgSessionEventTap);up.post(tap:.cgSessionEventTap)
         }
@@ -76,14 +78,15 @@ enum UnicodeChunks {
         }
         func post(_ stroke:TextStroke)->Bool {
             guard permit(),!Task.isCancelled,axFocus?.isCurrent(context) != false else {return false}
-            let start=clock.elapsed,result=poster.post(stroke)
+            let target = edit.localized?.dictationBounds == nil ? nil : context.target.process
+            let start=clock.elapsed,result=poster.post(stroke, to: target)
             timing.eventPost += clock.elapsed-start;return result
         }
         func yield() async {
             let start=clock.elapsed;await Task.yield();timing.cooperativeYield += clock.elapsed-start
         }
         if context.finalTextOnly {
-            // Cohereの確定文と、確定文のみ受け取れる入力欄には一度だけ貼り付ける。
+            // 範囲を照合できない入力欄には確定文を一度だけ貼り付ける。
             guard edit.deleteCount==0 else {return acknowledgment(false)}
             guard !edit.insertion.isEmpty else {return acknowledgment(true)}
             let pasted=await pasteFinalText(edit.insertion,authorize:{await ready() != nil},issue:{post(.paste(context.target.process))})
@@ -106,7 +109,7 @@ enum UnicodeChunks {
             let start=clock.elapsed
             var restoreClipboard: (() -> Void)?
             let report=await replacer.replaceReporting(change,context:context,permit:permit,emit:{
-                guard permit(), !Task.isCancelled else { return false }
+                guard permit(), !Task.isCancelled, edit.deleteCount > 0 || !edit.insertion.isEmpty else { return false }
                 if change.replacement.utf16.count > 16 {
                     guard let restore = self.stageForPaste(change.replacement) else { return false }
                     restoreClipboard = restore
@@ -125,7 +128,7 @@ enum UnicodeChunks {
             switch report.outcome {
             case .unavailable:break
             case .applied,.stopped(issued:true):
-                return .init(deleted:edit.deleteCount,inserted:edit.insertion,completed:report.outcome == .applied,timing:timing,preservedSuffixCount:change.preservedSuffix.count,localizedDiagnostic:localizedDiagnostic)
+                return .init(deleted:edit.deleteCount,inserted:edit.insertion,completed:report.outcome == .applied,timing:timing,preservedSuffixCount:change.preservedSuffix.count,localizedDiagnostic:localizedDiagnostic,consumedEmptyLine:report.consumedEmptyLine)
             case .stopped(issued:false):return acknowledgment(false)
             }
         }

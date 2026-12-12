@@ -8,7 +8,9 @@ enum LocalizedReplacementOutcome:Equatable,Sendable {
 struct LocalizedReplacementReport:Sendable {
     let outcome:LocalizedReplacementOutcome
     let diagnostic:LocalizedEditDiagnostic
-    init(_ outcome:LocalizedReplacementOutcome,diagnostic:LocalizedEditDiagnostic?=nil) {
+    let consumedEmptyLine: Bool
+    init(_ outcome:LocalizedReplacementOutcome,diagnostic:LocalizedEditDiagnostic?=nil,consumedEmptyLine:Bool=false) {
+        self.consumedEmptyLine = consumedEmptyLine
         self.outcome=outcome
         if let diagnostic {self.diagnostic=diagnostic;return}
         switch outcome {
@@ -79,25 +81,20 @@ struct LocalizedTextPlan:Sendable {
         guard units.starts(with: bounds.before.utf16) else { throw .dictationPrefixMismatch }
         guard units.suffix(bounds.after.utf16.count).elementsEqual(bounds.after.utf16) else { throw .dictationSuffixMismatch }
         guard let region = Range(NSRange(location: start, length: end - start), in: state.value) else { throw .dictationRangeInvalid }
-        guard let caret = Range(state.selection, in: state.value) else { throw .dictationSelectionInvalid }
-        // 確定待ちに送信などで暫定文が消えた入力欄には再挿入しない。
-        guard !state.value.isEmpty || change.expectedTail.isEmpty else { throw .textMismatch }
+        let expected = bounds.selected.isEmpty ? change.expectedTail : bounds.selected
+        let selection = bounds.selected.isEmpty ? NSRange(location: end, length: 0) : NSRange(region, in: state.value)
+        guard state.selection == selection, state.selectedText.utf16.elementsEqual(bounds.selected.utf16) else {
+            throw .dictationSelectionInvalid
+        }
+        guard state.value[region].utf16.elementsEqual(expected.utf16) else { throw .textMismatch }
         let value = state.value.replacingCharacters(in: region, with: change.replacement)
         guard value.utf16.count <= Self.maximumUTF16 else { throw .dictationReplacementTooLong }
-        let replacementEnd = start + change.replacement.utf16.count
-        func mapped(_ index: String.Index) -> Int {
-            if index < region.lowerBound { return index.utf16Offset(in: state.value) }
-            if index >= region.upperBound { return index.utf16Offset(in: state.value) + replacementEnd - end }
-            let offset = state.value.distance(from: region.lowerBound, to: index)
-            return start + change.replacement.prefix(offset).utf16.count
-        }
-        let lower = mapped(caret.lowerBound), upper = mapped(caret.upperBound)
-        let restoredRange = NSRange(location: lower, length: upper - lower)
-        guard let restoredSelection = Range(restoredRange, in: value) else { throw .dictationRestoredSelectionInvalid }
+        let caret = NSRange(location: start + change.replacement.utf16.count, length: 0)
+        guard Range(caret, in: value) != nil else { throw .dictationRestoredSelectionInvalid }
         original = state
         selected = .init(value: state.value, selection: NSRange(region, in: state.value), selectedText: String(state.value[region]))
-        replaced = .init(value: value, selection: NSRange(location: replacementEnd, length: 0), selectedText: "")
-        restored = .init(value: value, selection: restoredRange, selectedText: String(value[restoredSelection]))
+        replaced = .init(value: value, selection: caret, selectedText: "")
+        restored = replaced
     }
     private init?(tail change: LocalizedTextReplacement, state: AccessibleTextState) {
         let text=state.value as NSString,expected=change.expectedTail as NSString,suffix=change.preservedSuffix as NSString

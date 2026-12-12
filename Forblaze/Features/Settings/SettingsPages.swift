@@ -94,10 +94,9 @@ import ForblazeCore
     private var engineDetail:String {
         switch model.speechEngine {
         case .apple:"話している途中から文字を入力します。"
-        case .cohereNano:"Nanoが認識した途中結果をパネルに表示し、停止後に確定文を入力します。"
-        case .cohereFull:"Appleの途中結果をパネルに表示し、停止後にCohereの確定文を入力します。"
-        case .cohereSpeechCPP:"Appleの途中結果をパネルに表示し、停止後にspeech.cppで確定した文章を入力します。"
-        case .cohereSpeechCPPNano:"Appleの途中結果をパネルに表示し、停止後にspeech.cppのNanoで確定した文章を入力します。"
+        case .cohereNano:"Nanoの途中結果を入力欄に表示し、停止時に確定します。置換できない欄ではパネルに表示します。"
+        case .cohereFull, .cohereSpeechCPP, .cohereSpeechCPPNano:
+            "Appleの途中結果を入力欄に表示し、停止時にCohereで確定します。置換できない欄ではパネルに表示します。"
         }
     }
     private var preparationDetail:String {

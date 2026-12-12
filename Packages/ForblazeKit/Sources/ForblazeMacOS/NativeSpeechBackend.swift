@@ -35,6 +35,7 @@ import ForblazeApplication
     private let parallelPreview:Bool
     private var fullSegment=SegmentID()
     private var fullAudio:[Float]=[]
+    private var finalizer: CohereFinalizer?
     private var preview:ApplePreviewTranscript?
     private var fastPreview:FastApplePreview?
     private var dictationCancellation:Task<Void,Never>?
@@ -76,6 +77,7 @@ import ForblazeApplication
         latency=SpeechLatencyTracker();latencySession=session
         active=session
         fullSegment=SegmentID();fullAudio=[]
+        finalizer = fullTranscribe.map { CohereFinalizer(transcribe: $0) }
         preview=fullTranscribe == nil ? nil : ApplePreviewTranscript(segment:fullSegment)
         let prepared=preparation.take(key:farField)
         let module=prepared?.module ?? ApplePermissionService.module(farField:farField);transcriber=module
@@ -142,15 +144,20 @@ import ForblazeApplication
         }
         conversionTask=Task { [weak self] in
             var pcm:[Float]=[]
-            func record(_ frames:[Float]) throws {
+            @MainActor func record(_ frames:[Float]) throws {
                 guard pcm.count+frames.count<=AudioConversion.cohereMaximumSamples else {throw SessionFailure.recordingLimit}
                 pcm.append(contentsOf:frames)
+                if let self, self.active == session, self.accepting.isOpen { self.finalizer?.advance(pcm) }
             }
             func send(_ converted:AnalyzerInput) throws {
                 try Task.checkCancellation()
                 switch input.continuation.yield(converted) {
                 case .enqueued(let remaining):self?.inputPeak.observe(remainingCapacity:remaining)
-                case .dropped:self?.inputPeak.observe(remainingCapacity:0);throw SessionFailure.audioDevice
+                case .dropped:
+                    self?.inputPeak.observe(remainingCapacity:0)
+                    guard recorder != nil else {throw SessionFailure.audioDevice}
+                    // Appleの仮表示が追いつかない場合も、Cohere用の録音は続ける。
+                    input.continuation.finish()
                 case .terminated:if recorder==nil {throw CancellationError()}
                 @unknown default:throw SessionFailure.audioDevice
                 }
@@ -228,7 +235,10 @@ import ForblazeApplication
         case .enqueued(let remaining):outputPeak.observe(remainingCapacity:remaining)
         case .dropped:
             outputPeak.observe(remainingCapacity:0)
-            onObservation?(.init(.outputOverflow));output.finish(throwing:SessionFailure.recognition)
+            onObservation?(.init(.outputOverflow))
+            // 仮表示は常に全文のスナップショット。bufferingNewestで最新の結果を残す。
+            if preview != nil {return}
+            output.finish(throwing:SessionFailure.recognition)
             throw SessionFailure.recognition
         case .terminated:break
         @unknown default:break
@@ -258,19 +268,18 @@ import ForblazeApplication
         audioInput?.finish();audioInput=nil
     }
     func finalize() async throws {
-        if let fullTranscribe {
+        if let finalizer {
             guard let session=active,let resultOutput else {return}
             defer {resultOutput.finish()}
             stopDictationPreview()
-            await dictationCancellation?.value
-            await resultsTask?.value
+            // Appleの仮表示の終了を待たずに確定を始める。解放はcancelで待つ。
             try Task.checkCancellation()
             let audio=fullAudio
             guard active==session,audio.count>=160 else {return}
-            let text=try await fullTranscribe(audio)
+            let text=try await finalizer.finish(audio)
             try Task.checkCancellation()
             guard active==session else {return}
-            guard text.count<=RetentionLimits.segmentCharacters else {throw SessionFailure.recognition}
+            guard text.count<=RetentionLimits.recordingCharacters else {throw SessionFailure.recognition}
             let range=AudioRange(0,Double(audio.count)/Double(AudioConversion.cohereSampleRate))
             resultOutput.yield(.init(session:session,segment:fullSegment,range:range,text:text,isFinal:true,emittedAt:clock.elapsed))
             return
@@ -281,6 +290,7 @@ import ForblazeApplication
     }
     func cancel() async {
         active=nil;closeInput()
+        await finalizer?.cancel();finalizer=nil
         progressTask?.cancel();await progressTask?.value;progressTask=nil
         conversionTask?.cancel();resultsTask?.cancel()
         samples?.finish();audioInput?.finish();resultOutput?.finish()

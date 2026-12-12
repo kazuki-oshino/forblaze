@@ -25,7 +25,7 @@ import ForblazeCore
         self.speech = speech;self.clock = clock;self.canStart = canStart;self.input=input;self.diagnostics=diagnostics
         input?.onTargetChanged={ [weak self] id,epoch,issue in
             guard let self,self.state.session==id else {return}
-            if self.input?.defersPublication == true, self.state.phase == .listening || self.state.phase == .finishing {
+            if self.input?.usesRecordingFinal == true, self.state.phase == .listening || self.state.phase == .finishing {
                 self.send(.finishForRecovery(issue))
             } else { self.send(.targetChanged(epoch,issue:issue)) }
         }

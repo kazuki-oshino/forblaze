@@ -30,6 +30,27 @@ actor LiveDictionary:DictionaryStore {
     func save(_ text:String) {}
 }
 @MainActor struct LiveInputTests {
+    @Test func oneLongCohereResultKeepsBothEndsAndAppliesTheDictionary() async throws {
+        let speech = FakeSpeech(), sink = QueueSink()
+        let input = LiveInputSession(focus: LiveFocus(), dictionary: LiveDictionary(), sink: sink, clock: QueueClock())
+        input.defersPublicationUntilStop = { true }
+        let session = SessionCoordinator(speech: speech, clock: FakeClock(), input: input)
+        session.toggle()
+        await session.awaitPreparation()
+        let id = try #require(session.state.session)
+        session.toggle()
+        let body = String(repeating: "長い文章。", count: 1_000)
+        speech.stream.continuation.yield(.init(session:id,segment:SegmentID(),range:.init(0,590),text:"誤字"+body+"誤字",isFinal:true))
+        speech.stream.continuation.finish()
+        await session.awaitFinalization()
+        await session.awaitCleanup()
+        #expect(session.state.lastError == nil)
+        #expect(sink.calls.count == 1)
+        let text = sink.calls.first?.insertion
+        #expect(text?.count == body.count + 4)
+        #expect(text?.hasPrefix("正字") == true && text?.hasSuffix("正字") == true)
+    }
+
     @Test func finalOnlyTargetReceivesOneInsertionAfterStopping() async throws {
         let speech=FakeSpeech(),focus=LiveFocus(),sink=QueueSink()
         focus.snapshot = .init(target:.init(id:.init(process:1,element:1),capability:.finalOnly("テスト用チャット")),epoch:.init(7))
