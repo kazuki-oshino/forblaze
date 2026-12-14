@@ -55,9 +55,9 @@ private final class InterruptedEditAccess:FocusAccessibilityAccess {
     func manualAccessibility(in app:Int)->ManualAccessibilityState {.unsupported}
     func enableManualAccessibility(in app:Int)->Bool {false}
     func textState(of element:Int)->AccessibleTextState? {
-        state.withLock {
-            defer {$0.previousReadback=nil}
-            return $0.previousReadback ?? $0.text
+        state.withLock { state in
+            defer {state.previousReadback=nil}
+            return state.previousReadback ?? state.text
         }
     }
 }
