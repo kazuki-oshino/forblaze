@@ -8,9 +8,9 @@ enum LocalizedReplacementOutcome:Equatable,Sendable {
 struct LocalizedReplacementReport:Sendable {
     let outcome:LocalizedReplacementOutcome
     let diagnostic:LocalizedEditDiagnostic
-    let consumedEmptyLine: Bool
-    init(_ outcome:LocalizedReplacementOutcome,diagnostic:LocalizedEditDiagnostic?=nil,consumedEmptyLine:Bool=false) {
-        self.consumedEmptyLine = consumedEmptyLine
+    let boundaryChange: TextAcknowledgment.BoundaryChange?
+    init(_ outcome:LocalizedReplacementOutcome,diagnostic:LocalizedEditDiagnostic?=nil,boundaryChange:TextAcknowledgment.BoundaryChange?=nil) {
+        self.boundaryChange = boundaryChange
         self.outcome=outcome
         if let diagnostic {self.diagnostic=diagnostic;return}
         switch outcome {
@@ -38,6 +38,39 @@ struct AccessibleTextState:Equatable,Sendable {
     let value:String
     let selection:NSRange
     let selectedText:String
+    // AXValue にだけ現れる段落区切りの UTF-16 位置。本文を削らず、AX との境界で座標を変換する。
+    private(set) var paragraphBreaks: [Int] = []
+
+    func aligned(to indexedText: String) -> Self? {
+        if value.utf16.elementsEqual(indexedText.utf16) { return self }
+        guard indexedText.utf16.count < value.utf16.count, NSMaxRange(selection) <= indexedText.utf16.count else { return nil }
+        let indexed = Array(indexedText.utf16)
+        var breaks: [Int] = []
+        var offset = 0
+        var start = selection.location
+        for (position, unit) in value.utf16.enumerated() {
+            if offset < indexed.count, indexed[offset] == unit {
+                offset += 1
+                continue
+            }
+            guard unit == 10 else { return nil }
+            breaks.append(position)
+            // 段落末と次の段落頭が同じ座標になる。空の選択は発行後にどちらか確認する。
+            if offset < selection.location || (offset == selection.location && selection.length > 0) {
+                start += 1
+            } else if offset < NSMaxRange(selection) { return nil }
+        }
+        guard offset == indexed.count else { return nil }
+        var result = Self(value: value, selection: NSRange(location: start, length: selection.length), selectedText: selectedText)
+        result.paragraphBreaks = breaks
+        return result
+    }
+
+    func nativeRange(for range: NSRange) -> NSRange? {
+        guard !paragraphBreaks.contains(where: range.contains) else { return nil }
+        let skipped = paragraphBreaks.prefix { $0 < range.location }.count
+        return NSRange(location: range.location - skipped, length: range.length)
+    }
     /// 照合は正規化による一致ではなくUTF-16の完全一致にする。
     func matches(_ other:Self)->Bool {
         selection==other.selection && value.utf16.elementsEqual(other.value.utf16) && selectedText.utf16.elementsEqual(other.selectedText.utf16)
@@ -64,6 +97,19 @@ struct LocalizedTextPlan:Sendable {
     let selected:AccessibleTextState
     let replaced:AccessibleTextState
     let restored:AccessibleTextState
+
+    // 空段落の <br> が消える場合と、段落区切りの直後に入力された場合を発行後の本文で区別する。
+    func boundaryChange(for change: LocalizedTextReplacement, actual: AccessibleTextState) -> TextAcknowledgment.BoundaryChange? {
+        guard let bounds = change.dictationBounds, bounds.selected.isEmpty, change.expectedTail.isEmpty,
+              !change.replacement.isEmpty, bounds.after.first == "\n" else { return nil }
+        if original.value == "\n", actual.value.utf16.elementsEqual(change.replacement.utf16) {
+            return .consumedEmptyLine
+        }
+        guard actual.paragraphBreaks.contains(bounds.before.utf16.count) else { return nil }
+        let expected = bounds.before + "\n" + change.replacement + bounds.after.dropFirst()
+        return actual.value.utf16.elementsEqual(expected.utf16) ? .nextParagraph : nil
+    }
+
     init(change:LocalizedTextReplacement,state:AccessibleTextState) throws(LocalizedEditDiagnostic.Reason) {
         if let bounds = change.dictationBounds {
             try self.init(dictation: change, bounds: bounds, state: state)

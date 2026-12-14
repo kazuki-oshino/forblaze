@@ -135,7 +135,7 @@ enum UnicodeChunks {
             switch report.outcome {
             case .unavailable:break
             case .applied,.stopped(issued:true):
-                return .init(deleted:edit.deleteCount,inserted:edit.insertion,completed:report.outcome == .applied,timing:timing,preservedSuffixCount:change.preservedSuffix.count,localizedDiagnostic:localizedDiagnostic,consumedEmptyLine:report.consumedEmptyLine)
+                return .init(deleted:edit.deleteCount,inserted:edit.insertion,completed:report.outcome == .applied,timing:timing,preservedSuffixCount:change.preservedSuffix.count,localizedDiagnostic:localizedDiagnostic,boundaryChange:report.boundaryChange)
             case .stopped(issued:false):return acknowledgment(false)
             }
         }

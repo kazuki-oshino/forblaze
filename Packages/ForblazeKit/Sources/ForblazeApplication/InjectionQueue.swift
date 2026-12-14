@@ -18,7 +18,8 @@ public struct TextAcknowledgment: Sendable {
     /// 論理的な末尾更新には含むが、実際には削除・再入力せず残した文字数。
     public let preservedSuffixCount:Int
     public let localizedDiagnostic:LocalizedEditDiagnostic?
-    let consumedEmptyLine: Bool
+    public enum BoundaryChange: Sendable { case consumedEmptyLine, nextParagraph }
+    let boundaryChange: BoundaryChange?
     var injectionFailure: SessionFailure {
         guard let diagnostic = localizedDiagnostic else { return .injection }
         if diagnostic.reason == .fieldCleared { return .replacementUnconfirmed }
@@ -28,8 +29,8 @@ public struct TextAcknowledgment: Sendable {
         }
         return .injection
     }
-    public init(deleted:Int,inserted:String,completed:Bool,timing:TextIssueTiming?=nil,preservedSuffixCount:Int=0,localizedDiagnostic:LocalizedEditDiagnostic?=nil,consumedEmptyLine:Bool=false) {
-        self.consumedEmptyLine = consumedEmptyLine
+    public init(deleted:Int,inserted:String,completed:Bool,timing:TextIssueTiming?=nil,preservedSuffixCount:Int=0,localizedDiagnostic:LocalizedEditDiagnostic?=nil,boundaryChange:BoundaryChange?=nil) {
+        self.boundaryChange = boundaryChange
         self.deleted=deleted;self.inserted=inserted;self.completed=completed;self.timing=timing
         self.localizedDiagnostic=localizedDiagnostic
         self.preservedSuffixCount=max(0,min(preservedSuffixCount,deleted,inserted.count))
@@ -183,8 +184,15 @@ public struct TextIssueTiming:Sendable {
                     // 取消直前までに発行済みの文字も、コピー用の記録へ反映する。
                     onAcknowledgment?(acknowledgment)
                     guard !Task.isCancelled,revision==generation,allows() else {break}
-                    if acknowledgment.completed, acknowledgment.consumedEmptyLine {
-                        dictationBounds = .init(before: "", after: "")
+                    if acknowledgment.completed, let change = acknowledgment.boundaryChange {
+                        // 最初の発行で確かめた段落境界だけを後続の仮表示と確定に引き継ぐ。
+                        guard editablePlanner.issued.isEmpty, let bounds = dictationBounds,
+                              bounds.selected.isEmpty, bounds.after.first == "\n" else { fail(); break }
+                        switch change {
+                        case .consumedEmptyLine: dictationBounds = .init(before: "", after: "")
+                        case .nextParagraph:
+                            dictationBounds = .init(before: bounds.before + "\n", after: String(bounds.after.dropFirst()))
+                        }
                     }
                     switch value.content {
                     case .segment(let value):

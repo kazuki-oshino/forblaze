@@ -160,7 +160,25 @@ private struct NativeFocusAccessibilityAccess: FocusAccessibilityAccess {
         guard AXValueGetType(axRange) == .cfRange,AXValueGetValue(axRange,.cfRange,&range),
               range.location>=0,range.length>=0,range.location<=count,range.length<=count-range.location,
               let selectedText=(values[2] as? String) ?? (range.length==0 ? "":nil) else {return nil}
-        return .init(value:text,selection:NSRange(location:range.location,length:range.length),selectedText:selectedText)
+        let state = AccessibleTextState(value:text,selection:NSRange(location:range.location,length:range.length),selectedText:selectedText)
+        guard text.utf16.contains(10) else { return state }
+        // Chrome の段落付き編集欄では AXValue と AXSelectedTextRange が数える改行が異なる。
+        // マーカーで得た欄全体の本文が、数値範囲で読んだ本文とも一致するときだけ変換する。
+        var markers: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element,kAXTextMarkerRangeForUIElementParameterizedAttribute as CFString,
+                                                         element,&markers) == .success, let markers,
+              CFGetTypeID(markers) == AXTextMarkerRangeGetTypeID() else { return state }
+        var contents: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element,kAXStringForTextMarkerRangeParameterizedAttribute as CFString,
+                                                         markers,&contents) == .success, let indexed = contents as? String else { return nil }
+        if indexed.utf16.elementsEqual(text.utf16) { return state }
+        var all = CFRange(location: 0, length: indexed.utf16.count)
+        var check: CFTypeRef?
+        guard let aligned = state.aligned(to: indexed), let span = AXValueCreate(.cfRange, &all),
+              AXUIElementCopyParameterizedAttributeValue(element,kAXStringForRangeParameterizedAttribute as CFString,
+                                                         span,&check) == .success,
+              let checked = check as? String, checked.utf16.elementsEqual(indexed.utf16) else { return nil }
+        return aligned
     }
     func select(_ range:NSRange,in element:AXUIElement)->Bool {
         var range=CFRange(location:range.location,length:range.length)
@@ -284,8 +302,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         guard !editing else {return .init(.stopped(issued:false),diagnostic:.init(stage:.validation,reason:.busy))}
         editing=true;defer {editing=false}
         editProgress = .init()
-        func report(_ outcome:LocalizedReplacementOutcome, consumedEmptyLine:Bool=false)->LocalizedReplacementReport {
-            .init(outcome,diagnostic:.init(stage:editProgress.stage,reason:editProgress.reason,waits:editProgress.waits,issued:editProgress.issued,fallbackAllowed:outcome == .unavailable),consumedEmptyLine:consumedEmptyLine)
+        func report(_ outcome:LocalizedReplacementOutcome, boundaryChange:TextAcknowledgment.BoundaryChange?=nil)->LocalizedReplacementReport {
+            .init(outcome,diagnostic:.init(stage:editProgress.stage,reason:editProgress.reason,waits:editProgress.waits,issued:editProgress.issued,fallbackAllowed:outcome == .unavailable),boundaryChange:boundaryChange)
         }
         func stopped()->LocalizedReplacementReport {report(.stopped(issued:editProgress.issued))}
         func currentElement() async -> Access.Element? {
@@ -366,23 +384,22 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         if plan.selected.selection != plan.original.selection {
             editProgress.stage = .selection
             guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
-            guard access.select(plan.selected.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
+            guard let range = actual.nativeRange(for: plan.selected.selection),
+                  access.select(range,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
             editProgress.stage = .selectionReadback
             guard await confirmSelection(from:plan.original,to:plan.selected) else {return stopped()}
         }
         editProgress.stage = .publication
         guard await emit() else {editProgress.reason = .publicationFailed;return stopped()}
         editProgress.issued=true;editProgress.stage = .replacementReadback
-        // 空段落の <br> がAXで改行として見え、最初の入力と同時に消えるエディタがある。
-        // 実際の改行と区別するため、発行前には取り除かず、発行後に本文とカーソルを確認する。
-        let mayConsumeEmptyLine = change.dictationBounds != nil && plan.original.value == "\n"
-            && plan.original.selection == NSRange(location: 0, length: 0) && !change.replacement.isEmpty
         for attempt in 0...maxWaits {
             guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
-            let lostEmptyLine = mayConsumeEmptyLine && actual.value.utf16.elementsEqual(change.replacement.utf16)
-            if lostEmptyLine, actual.selection == plan.replaced.selection, actual.selectedText.isEmpty {
+            let boundary = plan.boundaryChange(for: change, actual: actual)
+            var expectedCaret = plan.replaced.selection
+            if boundary == .nextParagraph { expectedCaret.location += 1 }
+            if let boundary, actual.selection == expectedCaret, actual.selectedText.isEmpty {
                 editProgress.stage = .finished
-                return report(.applied, consumedEmptyLine: true)
+                return report(.applied, boundaryChange: boundary)
             }
             if actual.matches(plan.replaced) {
                 if plan.restored.selection == plan.replaced.selection {
@@ -393,7 +410,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
                 guard await authorized(),let element=await currentElement(),let fresh=await read(element) else {return stopped()}
                 guard fresh.matches(plan.replaced) else {editProgress.reason = mismatchReason(fresh);return stopped()}
                 guard !Task.isCancelled else {editProgress.reason = .cancelled;return stopped()}
-                guard access.select(plan.restored.selection,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
+                guard let range = fresh.nativeRange(for: plan.restored.selection),
+                      access.select(range,in:element) else {editProgress.reason = .selectionFailed;return stopped()}
                 editProgress.stage = .restorationReadback
                 guard await confirmSelection(from:plan.replaced,to:plan.restored) else {return stopped()}
                 editProgress.stage = .finished;return report(.applied)
@@ -401,8 +419,8 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
             // Webの入力欄では本文と選択位置が別のタイミングで更新されることがある。
             // 発行前後の値の組み合わせだけを待ち、再発行はしない。
             if change.dictationBounds != nil {
-                guard lostEmptyLine || actual.value.utf16.elementsEqual(plan.selected.value.utf16) || actual.value.utf16.elementsEqual(plan.replaced.value.utf16),
-                      actual.selection == plan.selected.selection || actual.selection == plan.replaced.selection,
+                guard boundary != nil || actual.value.utf16.elementsEqual(plan.selected.value.utf16) || actual.value.utf16.elementsEqual(plan.replaced.value.utf16),
+                      actual.selection == plan.selected.selection || actual.selection == expectedCaret,
                       actual.selectedText.isEmpty || actual.selectedText.utf16.elementsEqual(plan.selected.selectedText.utf16)
                 else {editProgress.reason = mismatchReason(actual);return stopped()}
             } else if !actual.matches(plan.selected) {
