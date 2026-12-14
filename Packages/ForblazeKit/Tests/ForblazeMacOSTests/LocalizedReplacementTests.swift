@@ -50,6 +50,7 @@ private final class RangeAccess:FocusAccessibilityAccess {
     func manualAccessibility(in app:Int)->ManualAccessibilityState {.unsupported}
     func enableManualAccessibility(in app:Int)->Bool {false}
     func canSelectText(in element:Int)->Bool {state.withLock {$0.settable}}
+    func rexPrompt(of element: Int) -> RexPrompt? { state.withLock { RexPrompt.parse($0.text.value) } }
     func textState(of element:Int)->AccessibleTextState? {
         state.withLock {value in
             if value.missedText {value.missedText=false;return nil}
@@ -139,6 +140,54 @@ private final class LastMomentFocusProbe:FocusProbe {
 }
 
 struct LocalizedReplacementTests {
+    @Test func rexRecognizesVisibleAgentPrompts() {
+        let codex = "\n\n  GPT-6.3-Astra medium fast · forblaze · main · Ready · Context 0% used · weekly 99% left\n ⚠ 3 warnings · f2 to view"
+        let claude = "\n────────────\n  Opus 5.5 │ 5h          0% │ 7d          0%\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        #expect(RexPrompt.parse("› Ask Codex to do anything" + codex)?.text == "")
+        #expect(RexPrompt.parse("❯\u{a0}Try \"write a test for spec_loop_test.go\"" + claude)?.text == "")
+        let draft = RexPrompt(agent: .claude, text: "音声入力の確定文")
+        #expect(draft.matches(RexPrompt.parse("❯\u{a0}音声入力の確定文" + claude)))
+        #expect(!draft.matches(RexPrompt.parse("❯\u{a0}手入力" + claude)))
+        #expect(!draft.matches(RexPrompt.parse("› 音声入力の確定文" + codex)))
+        #expect(RexPrompt.parse("› 入力テストの確定文" + codex)?.text == "入力テストの確定文")
+        #expect(RexPrompt.parse("› 入力テストの確定文" + codex + "\n❯ ") == nil)
+        #expect(RexPrompt.parse("❯ git status\n  main") == nil)
+    }
+
+    @MainActor @Test(arguments: ["› ", "❯\u{a0}"])
+    func rexPreviewsAndCorrectsWithoutSelecting(marker: String) async throws {
+        let before = marker, after = marker == "› " ? "\n  gpt-5.5 high · ~/work" : "\n──────────────\n  ? for shortcuts"
+        let access = RangeAccess(text: before + after, caret: before.utf16.count)
+        access.state.withLock { $0.settable = false }
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access), process: { 1 }, clock: clock)
+        let board = NSPasteboard.withUniqueName()
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = LiveInputSession(focus: focus, dictionary: FileDictionaryStore(directory: directory), sink: sink, clock: clock)
+        input.defersPublicationUntilStop = { true }
+        input.rexPreviewEnabled = { true }
+        let id = SessionID(), segment = SegmentID()
+        var state = SessionState()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中結果", isFinal: false))
+        await input.drain()
+        try #require(input.previewsInField)
+        #expect(poster.calls == [.unicode("途中結果")])
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: "途中確定", isFinal: true))
+        try await input.publishFinalText()
+        await input.drain()
+        #expect(poster.calls == [.unicode("途中結果"), .backspace, .backspace, .unicode("確定")])
+        #expect(access.state.withLock { $0.text.value == before + "途中確定" + after })
+        #expect(access.state.withLock { $0.selections.isEmpty })
+        await input.close()
+    }
+
     @MainActor @Test(arguments: [false, true])
     func coherePreviewsOnlyWithVerifiedRangeAndCommitsOnce(selectable: Bool) async throws {
         let before = "前の文🙂", after = "後ろの文"

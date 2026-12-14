@@ -49,6 +49,25 @@ import ForblazeApplication
         try await service.cancel()
     }
 
+    @Test func rexPrefixPreservesSpeechReceivedDuringInference() throws {
+        let id = SessionID(), segment = SegmentID(), next = SegmentID()
+        var preview = ApplePreviewTranscript(segment: segment, acceptsPrefixes: true)
+        func raw(_ text: String, _ start: Double, _ end: Double, final: Bool = false) -> RecognitionResult {
+            .init(session: id, segment: next, range: .init(start, end), text: text, isFinal: final)
+        }
+        _ = preview.append(.init(session: id, segment: SegmentID(), range: .init(0, 6), text: "誤変換", isFinal: true), from: .fast)
+        _ = preview.append(raw("つづ", 6.6, 7), from: .fast)
+        let update = preview.confirm("確定。", through: 6.25, session: id, at: .seconds(7))
+        let confirmed = try #require(update)
+        #expect(confirmed.text == "確定。つづ")
+        #expect(!confirmed.isFinal && confirmed.segment == segment && confirmed.range.end == 7)
+        #expect(preview.append(raw("続き", 6.6, 8, final: true), from: .fast)?.text == "確定。続き")
+        #expect(preview.confirm("確定、続き。", through: 13, session: id, at: .seconds(14))?.text == "確定、続き。")
+        #expect(preview.append(raw("遅延", 8, 12), from: .fast) == nil)
+        #expect(preview.append(raw("別経路", 14, 15), from: .dictation) == nil)
+        #expect(preview.append(raw("次", 14, 15), from: .fast)?.text == "確定、続き。次")
+    }
+
     @Test func hybridKeepsEveryAppleSegmentEditableForTheFullResult() throws {
         let session=SessionID(),first=SegmentID(),second=SegmentID(),edit=SegmentID()
         var preview=ApplePreviewTranscript(segment:edit)

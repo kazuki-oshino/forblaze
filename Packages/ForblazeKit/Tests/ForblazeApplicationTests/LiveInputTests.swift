@@ -1,12 +1,14 @@
 import Testing
 import ForblazeCore
-import ForblazeApplication
+@testable import ForblazeApplication
 @MainActor final class LiveFocus:FocusService {
     var onChange:((FocusSnapshot)->Void)?
     var snapshot=FocusSnapshot(target:.init(id:.init(process:1,element:1),capability:.editable),epoch:.init(7))
     var changeOnSecondRead=false
     var secondReadTarget:FocusTarget?
     var notifyOnSecondRead=true
+    var prompt: RexPrompt?
+    func rexPrompt(in context: InjectionContext) async -> RexPrompt? { prompt }
     var reads=0
     var preparations=0
     func prepare() async -> FocusSnapshot {preparations += 1;return await read()}
@@ -30,6 +32,52 @@ actor LiveDictionary:DictionaryStore {
     func save(_ text:String) {}
 }
 @MainActor struct LiveInputTests {
+    @Test func unverifiedRexPreviewStopsUpdatingButKeepsRecording() async throws {
+        let focus = LiveFocus(), sink = QueueSink()
+        let input = LiveInputSession(focus: focus, dictionary: LiveDictionary(), sink: sink, clock: QueueClock())
+        input.defersPublicationUntilStop = { true }
+        input.rexPreviewEnabled = { true }
+        focus.prompt = .init(agent: .claude, text: "")
+        var failed = false
+        input.onFailure = { _, _ in failed = true }
+        var state = SessionState()
+        let id = SessionID(), segment = SegmentID()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        #expect(input.previewsInRex)
+        sink.partial = true
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中結果", isFinal: false))
+        await input.drain()
+        #expect(!failed && !input.previewsInField)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: "続き", isFinal: false))
+        await input.drain()
+        #expect(sink.calls.count == 1)
+        await input.close()
+    }
+
+    @Test func rexDraftIsRevisedAtStop() async throws {
+        let focus = LiveFocus(), sink = QueueSink()
+        let input = LiveInputSession(focus: focus, dictionary: LiveDictionary(), sink: sink, clock: QueueClock())
+        input.defersPublicationUntilStop = { true }
+        focus.prompt = .init(agent: .codex, text: "")
+        input.rexPreviewEnabled = { true }
+        var state = SessionState()
+        let id = SessionID(), segment = SegmentID()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "途中結果", isFinal: false))
+        await input.drain()
+        #expect(sink.calls == [.init(deleteCount: 0, insertion: "途中結果")])
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 2), text: "途中確定", isFinal: true))
+        try await input.publishFinalText()
+        await input.drain()
+        #expect(sink.calls.last == .init(deleteCount: 2, insertion: "確定"))
+        await input.close()
+    }
+
     @Test func oneLongCohereResultKeepsBothEndsAndAppliesTheDictionary() async throws {
         let speech = FakeSpeech(), sink = QueueSink()
         let input = LiveInputSession(focus: LiveFocus(), dictionary: LiveDictionary(), sink: sink, clock: QueueClock())

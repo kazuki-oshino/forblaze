@@ -21,6 +21,7 @@ public typealias AppleSpeechService = DictationSpeechService
     public private(set) var observations:[SpeechObservation]=[]
     public var resourceSnapshot:SpeechResourceSnapshot? {backend.resourceSnapshot}
     public var finalizationLimit:Duration {backend.finalizationLimit}
+    public var previewsInRex: () -> Bool = { false }
     public var farField = true {didSet {maintainPreparation()}}
     public var prewarmEnabled=false {didSet {maintainPreparation()}}
     public var bufferSize=SpeechBufferSize.standard
@@ -91,6 +92,7 @@ public typealias AppleSpeechService = DictationSpeechService
     public func start(session:SessionID,vocabulary:RecognitionVocabulary) async throws -> AsyncThrowingStream<RecognitionResult,Error> {
         let backend=selectedBackend
         activeBackend=backend;self.session=session;observations=[]
+        (backend as? NativeSpeechBackend)?.publishesPrefixes = engine.usesSpeechCPP && previewsInRex()
         let bufferSize=self.bufferSize
         do {
             let stream = try await backend.prepare(session:session,farField:farField,vocabulary:vocabulary)

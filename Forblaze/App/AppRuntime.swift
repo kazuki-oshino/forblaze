@@ -49,6 +49,7 @@ import ForblazeCohere
         let store=UserDefaultsSettingsStore(defaults:UserDefaults.standard)
         let jev=JevConfiguration.load(developmentFile:Bundle.main.object(forInfoDictionaryKey:"ForblazeEnvironmentFile") as? String)
         input=LiveInputSession(focus:focus,dictionary:dictionary,sink:CGEventTextSink(focus:focus,clock:clock),clock:clock,punctuationService:jev.map {JevPunctuationService(configuration:$0,log:JevUsageLog())},clipboard:SystemClipboardWriter(),diagnostics:diagnostics)
+        speech.previewsInRex = { [weak input] in input?.previewsInRex == true }
         let eligibility=self.eligibility
         let voiceSettings = VoiceSettings(defaults: .standard)
         let voice = VoiceSession(audio: MacVoiceAudio {

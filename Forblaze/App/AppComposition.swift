@@ -28,6 +28,7 @@ import ForblazeApplication
         }
         let usesCohere = { [weak settings] in (settings?.current?.speechEngine ?? .apple) != .apple }
         input?.defersPublicationUntilStop = usesCohere
+        input?.rexPreviewEnabled = { [weak settings] in settings?.current?.speechEngine.usesSpeechCPP == true }
         input?.copyToClipboardEnabled={ [weak settings] in settings?.current?.copyToClipboard ?? false }
         input?.balancedInputEnabled={ [weak settings] in
             guard let preferences=settings?.current else {return false}

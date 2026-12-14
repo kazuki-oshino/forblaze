@@ -27,6 +27,25 @@ private actor BoundaryProbe {
         try #require(!finalizer.isBusy)
     }
 
+    @Test func rexPublishesPausedSpeechAndKeepsTheNextPhrase() async throws {
+        let audio = [Float](repeating: 0.1, count: 6 * 16_000)
+        let pause = [Float](repeating: 0, count: 8_000)
+        let finalizer = CohereFinalizer { $0.contains(0.2) ? "続き" : "確定" }
+        try await advance(finalizer, audio + pause)
+        #expect(finalizer.prefix.isEmpty)
+        var updates: [String] = []
+        let rex = CohereFinalizer { $0.contains(0.2) ? "続き" : "確定" }
+        rex.onPrefix = { text, end in
+            #expect(end == 6.25)
+            updates.append(text)
+        }
+        try await advance(rex, audio)
+        #expect(rex.prefix.isEmpty)
+        try await advance(rex, audio + pause)
+        #expect(updates == ["確定"])
+        #expect(try await rex.finish(audio + pause + tail) == "確定続き")
+    }
+
     @Test func usesFollowingSpeechBeforeStopWithoutChangingEitherTranscript() async throws {
         let probe = BoundaryProbe()
         let finalizer = CohereFinalizer {

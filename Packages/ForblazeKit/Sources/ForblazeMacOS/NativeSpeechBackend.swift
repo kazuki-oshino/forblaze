@@ -32,6 +32,7 @@ import ForblazeApplication
     private let clock:any SessionClock
     private let diagnostics:DiagnosticRecorder?
     private let fullTranscribe:(@Sendable ([Float]) async throws -> String)?
+    var publishesPrefixes = false
     private let parallelPreview:Bool
     private var fullSegment=SegmentID()
     private var fullAudio:[Float]=[]
@@ -78,7 +79,14 @@ import ForblazeApplication
         active=session
         fullSegment=SegmentID();fullAudio=[]
         finalizer = fullTranscribe.map { CohereFinalizer(transcribe: $0) }
-        preview=fullTranscribe == nil ? nil : ApplePreviewTranscript(segment:fullSegment)
+        preview=fullTranscribe == nil ? nil : ApplePreviewTranscript(segment:fullSegment, acceptsPrefixes: publishesPrefixes)
+        if publishesPrefixes {
+            finalizer?.onPrefix = { [weak self] text, end in
+                guard let self, self.active == session, self.accepting.isOpen,
+                      let value = self.preview?.confirm(text, through: end, session: session, at: self.clock.elapsed) else { return }
+                self.resultOutput?.yield(value)
+            }
+        }
         let prepared=preparation.take(key:farField)
         let module=prepared?.module ?? ApplePermissionService.module(farField:farField);transcriber=module
         // takeした資源も、後続の準備失敗時には通常のcancelが解放する。

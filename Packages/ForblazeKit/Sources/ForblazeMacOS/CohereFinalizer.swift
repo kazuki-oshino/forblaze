@@ -6,7 +6,7 @@ import ForblazeCore
     private static let rate = AudioConversion.cohereSampleRate
     private static let frame = rate / 50        // 20 ms
     private static let pause = rate / 2         // 500 ms
-    private static let minimum = rate * 12
+    var onPrefix: ((_ text: String, _ end: Double) -> Void)?
     private static let beforeCut = rate * 7 / 2    // 区切り前の3.5秒
     private static let afterResume = rate * 3 / 2  // 発話再開後の1.5秒
     private static let resumeLimit = rate * 3
@@ -31,7 +31,8 @@ import ForblazeCore
             checkBoundary(pcm, from: contextSearch)
             if isBusy { return }
         }
-        scanned = max(scanned, consumed + Self.minimum)
+        let minimum = Self.rate * (onPrefix == nil ? 12 : 6)
+        scanned = max(scanned, consumed + minimum)
         while scanned + Self.frame <= pcm.count {
             let next = scanned + Self.frame
             quiet = Self.isQuiet(pcm[scanned..<next]) ? quiet + Self.frame : 0
@@ -55,6 +56,7 @@ import ForblazeCore
                 }
                 self.prefix = combined
                 self.consumed = end
+                self.onPrefix?(combined, Double(end) / Double(Self.rate))
                 self.boundaryContext = nil
                 self.contextSearch = CohereBoundary.canCheck(text) ? self.scanned : nil
             }
@@ -112,7 +114,7 @@ import ForblazeCore
         await work?.value
     }
 
-    static func join(_ first: String, _ second: String, context: String? = nil) -> String {
+    nonisolated static func join(_ first: String, _ second: String, context: String? = nil) -> String {
         if let context, let mark = CohereBoundary.replacement(first, second, context: context) {
             return String(first.dropLast()) + mark.text + second
         }

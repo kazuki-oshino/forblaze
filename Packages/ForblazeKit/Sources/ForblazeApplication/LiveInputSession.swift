@@ -12,6 +12,8 @@ import ForblazeCore
     private var latestRecognitionText:String?
     private var bufferedFinalText:String?
     public private(set) var previewsInField = false
+    public var rexPreviewEnabled: () -> Bool = { false }
+    public var previewsInRex: Bool { previewsInField && context?.rexPrompt != nil }
     /// 録音全体で一つの確定結果が届く。照合可能な入力欄では途中結果も同じ区間に仮表示する。
     public var defersPublicationUntilStop: () -> Bool = { false }
     private(set) var usesRecordingFinal = false
@@ -78,8 +80,13 @@ import ForblazeCore
         let bounds = usesRecordingFinal && target.target.capability == .editable
             ? await focus.dictationBounds(in: destination) : nil
         try Task.checkCancellation()
-        previewsInField = bounds?.selected.isEmpty == true
-        let context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:bufferedFinalText != nil && bounds == nil)
+        let prompt = usesRecordingFinal && bounds == nil && target.target.capability == .editable && rexPreviewEnabled()
+            ? await focus.rexPrompt(in: destination) : nil
+        try Task.checkCancellation()
+        let rex = prompt?.text.isEmpty == true ? prompt : nil
+        previewsInField = bounds?.selected.isEmpty == true || rex != nil
+        var context=InjectionContext(session:session,epoch:target.epoch,target:id,finalTextOnly:bufferedFinalText != nil && bounds == nil && rex == nil)
+        context.rexPrompt = rex
         self.context=context
         focus.start()
         let snapshot=try await dictionary.load();try Task.checkCancellation()
@@ -87,7 +94,7 @@ import ForblazeCore
         dictionaryIssues=snapshot.issues;transform=transformFactory(snapshot)
         recognitionVocabulary=snapshot.recognitionVocabulary
         clipboardText=copyToClipboardEnabled() && clipboard != nil ? "":nil
-        let policy:InputPresentationPolicy=balancedInputEnabled() ? .balanced:.direct
+        let policy:InputPresentationPolicy=previewsInRex || balancedInputEnabled() ? .balanced:.direct
         queue=InjectionQueue(sink:sink,clock:clock,context:context,allows:{ [weak self] in
             guard let self else {return false}
             return self.context?.session==session && self.state.allows(session,context.epoch)

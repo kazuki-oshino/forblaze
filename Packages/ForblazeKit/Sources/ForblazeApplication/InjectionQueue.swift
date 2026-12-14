@@ -5,6 +5,7 @@ public struct InjectionContext:Sendable {
     public let target:TargetID
     public fileprivate(set) var finalRevision: (expectedTail: String, caretOffsetUTF16: Int)?
     public let finalTextOnly:Bool
+    public internal(set) var rexPrompt: RexPrompt?
     public init(session:SessionID,epoch:TargetEpoch,target:TargetID,finalTextOnly:Bool=false) {
         self.session=session;self.epoch=epoch;self.target=target;self.finalTextOnly=finalTextOnly
     }
@@ -157,14 +158,16 @@ public struct TextIssueTiming:Sendable {
                     let edit=assessment.edit
                     let acknowledgment:TextAcknowledgment
                     // 同じ文でも、確定時は入力欄に残っていることを照合してから区間を閉じる。
-                    let verifyFinal = value.isFinal && edit.localized?.dictationBounds != nil
+                    let verifyFinal = value.isFinal && (edit.localized?.dictationBounds != nil || context.rexPrompt != nil)
                     if !verifyFinal, edit.deleteCount==0,edit.insertion.isEmpty {
                         acknowledgment = .init(deleted:0,inserted:"",completed:true)
                     } else {
                         let startedAt=clock.elapsed
                         let previousIssueEnd=lastIssueAt
                         var destination = context
-                        if dictationBounds == nil, value.content.flushesWaiting, edit.deleteCount > 0 {
+                        if let prompt = context.rexPrompt {
+                            destination.rexPrompt = .init(agent: prompt.agent, text: editablePlanner.issued)
+                        } else if dictationBounds == nil, value.content.flushesWaiting, edit.deleteCount > 0 {
                             let issued = value.id == nil ? editablePlanner.issued : planner.issued
                             destination.finalRevision = (String(issued.suffix(edit.deleteCount)), committedUTF16 + issued.utf16.count)
                         }
@@ -194,7 +197,7 @@ public struct TextIssueTiming:Sendable {
                     }
                     if !acknowledgment.completed {
                         // 仮表示の遅延や非対応で録音を止めない。最後にもう一度本文を照合する。
-                        if dictationBounds != nil, !value.isFinal {
+                        if dictationBounds != nil || context.rexPrompt != nil, !value.isFinal {
                             stopPreviews()
                             inFlight=nil
                             continue

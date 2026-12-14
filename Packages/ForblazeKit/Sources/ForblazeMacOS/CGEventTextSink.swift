@@ -78,7 +78,7 @@ enum UnicodeChunks {
         }
         func post(_ stroke:TextStroke)->Bool {
             guard permit(),!Task.isCancelled,axFocus?.isCurrent(context) != false else {return false}
-            let target = edit.localized?.dictationBounds == nil ? nil : context.target.process
+            let target = context.rexPrompt == nil && edit.localized?.dictationBounds == nil ? nil : context.target.process
             let start=clock.elapsed,result=poster.post(stroke, to: target)
             timing.eventPost += clock.elapsed-start;return result
         }
@@ -93,7 +93,14 @@ enum UnicodeChunks {
             if pasted {inserted=edit.insertion}
             return acknowledgment(pasted)
         }
-        var candidate = edit.localized
+        if let prompt = context.rexPrompt {
+            guard edit.deleteCount <= prompt.text.count, !edit.insertion.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
+            }), await ready() == .editable, prompt.matches(await focus.rexPrompt(in: context)) else {
+                return acknowledgment(false)
+            }
+        }
+        var candidate = context.rexPrompt == nil ? edit.localized : nil
         if let revision = context.finalRevision, let start = insertionStartUTF16 {
             candidate = .init(expectedTail: revision.expectedTail,
                               replacement: edit.localized?.replacement ?? edit.insertion,
@@ -152,6 +159,16 @@ enum UnicodeChunks {
         for chunk in chunks {
             guard await ready() == .editable,post(.unicode(chunk)) else {return acknowledgment(false)}
             inserted += chunk;await yield()
+        }
+        if let prompt = context.rexPrompt {
+            let expected = RexPrompt(agent: prompt.agent, text: String(prompt.text.dropLast(deleted)) + inserted)
+            // ターミナルの再描画を待つ。照合できなくてもキーの再送はしない。
+            for attempt in 0...15 {
+                guard permit(), !Task.isCancelled, await ready() == .editable else { return acknowledgment(false) }
+                if expected.matches(await focus.rexPrompt(in: context)) { return acknowledgment(true) }
+                guard attempt < 15 else { return acknowledgment(false) }
+                try? await clock.sleep(for: .milliseconds(20))
+            }
         }
         costs.recordOrdinary(milliseconds:milliseconds(clock.elapsed-ordinaryStart),strokes:edit.deleteCount+chunks.count)
         return acknowledgment(true)

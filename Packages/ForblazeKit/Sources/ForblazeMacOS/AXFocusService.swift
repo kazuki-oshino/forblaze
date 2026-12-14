@@ -6,6 +6,7 @@ struct FocusReadback:Sendable {
     let text:AccessibleTextState?
 }
 protocol FocusProbe: Sendable {
+    func rexPrompt(for target: TargetID) async -> RexPrompt?
     func read(process: Int32) async -> FocusTarget
     func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState?
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget
@@ -18,6 +19,7 @@ protocol FocusProbe: Sendable {
                           emit:@escaping @Sendable () async -> Bool) async -> LocalizedReplacementReport
 }
 extension FocusProbe {
+    func rexPrompt(for target: TargetID) async -> RexPrompt? { nil }
     func textState(for target:TargetID) async -> AccessibleTextState? {await textState(for:target,requiringSelectableRange:false)}
     func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState? {nil}
     func prepare(process:Int32,isCurrent:@escaping @Sendable () async -> Bool) async -> FocusTarget {await read(process:process)}
@@ -60,10 +62,12 @@ protocol FocusAccessibilityAccess: Sendable {
     func manualAccessibility(in app:Element)->ManualAccessibilityState
     func enableManualAccessibility(in app:Element)->Bool
     func canSelectText(in element:Element)->Bool
+    func rexPrompt(of element: Element) -> RexPrompt?
     func textState(of element:Element)->AccessibleTextState?
     func select(_ range:NSRange,in element:Element)->Bool
 }
 extension FocusAccessibilityAccess {
+    func rexPrompt(of element: Element) -> RexPrompt? { nil }
     func queryApplicationRole(in app:Element)->Int32 {AXError.notImplemented.rawValue}
     func canSelectText(in element:Element)->Bool {false}
     func textState(of element:Element)->AccessibleTextState? {nil}
@@ -133,6 +137,16 @@ private struct NativeFocusAccessibilityAccess: FocusAccessibilityAccess {
         var settable:DarwinBoolean=false
         return AXUIElementIsAttributeSettable(element,kAXSelectedTextRangeAttribute as CFString,&settable) == .success && settable.boolValue
     }
+    func rexPrompt(of element: AXUIElement) -> RexPrompt? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success,
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.superlogical.rex",
+              string(element, kAXRoleAttribute) == kAXTextAreaRole,
+              string(element, kAXDescriptionAttribute) == "Terminal",
+              string(element, kAXSelectedTextAttribute)?.isEmpty != false,
+              let screen = string(element, kAXValueAttribute) else { return nil }
+        return RexPrompt.parse(screen)
+    }
     func textState(of element:AXUIElement)->AccessibleTextState? {
         var count:CFTypeRef?
         guard AXUIElementCopyAttributeValue(element,kAXNumberOfCharactersAttribute as CFString,&count) == .success,
@@ -177,6 +191,12 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         let app=access.application(process:process)
         let element=access.focusedElement(in:app)
         return target(element:element,capability:element.map {access.capability(of:$0)} ?? .unavailable,process:process)
+    }
+    func rexPrompt(for target: TargetID) async -> RexPrompt? {
+        guard !Task.isCancelled, process == target.process, identity == target.element, let previous,
+              let element = access.focusedElement(in: access.application(process: process)),
+              access.elementsEqual(previous, element), access.capability(of: element) == .editable else { return nil }
+        return access.rexPrompt(of: element)
     }
     func textState(for target:TargetID, requiringSelectableRange:Bool) async -> AccessibleTextState? {
         guard !Task.isCancelled,process==target.process,identity==target.element,let previous else {return nil}
@@ -416,6 +436,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         return await read(preparing:true)
     }
     public func read() async -> FocusSnapshot {await read(preparing:false)}
+    public func rexPrompt(in context: InjectionContext) async -> RexPrompt? {
+        guard isCurrent(context), let prompt = await probe.rexPrompt(for: context.target), isCurrent(context) else { return nil }
+        return prompt
+    }
     public func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? {
         guard isCurrent(context),
               let state = await probe.textState(for: context.target, requiringSelectableRange: true),
