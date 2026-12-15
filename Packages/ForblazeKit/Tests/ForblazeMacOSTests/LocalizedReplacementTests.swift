@@ -89,9 +89,14 @@ private final class RangeAccess:FocusAccessibilityAccess {
             value.posts += 1
             value.pendingReadback = value.text
             value.pendingReadbackCount = value.postDelay
-            let original = value.consumesEmptyLine && value.text.value == "\n" ? "" : value.text.value
-            let text=(original as NSString).replacingCharacters(in:value.text.selection,with:replacement)
-            value.text = .init(value:text,selection:NSRange(location:value.text.selection.location+replacement.utf16.count,length:0),selectedText:"")
+            let original = value.text.value as NSString
+            var range = value.text.selection
+            if value.consumesEmptyLine, original.hasSuffix("\n") {
+                // ChatGPT の空行では、カーソルの前後どちらに見えても最後の <br> が文字に置き換わる。
+                range = NSRange(location: original.length - 1, length: 1)
+            }
+            let text = original.replacingCharacters(in: range, with: replacement)
+            value.text = .init(value:text,selection:NSRange(location:range.location+replacement.utf16.count,length:0),selectedText:"")
             if value.postCaretLag, let previous = value.pendingReadback {
                 value.pendingReadback = .init(value:text, selection:previous.selection, selectedText:previous.selectedText)
             }
@@ -341,6 +346,34 @@ struct LocalizedReplacementTests {
         #expect(!failed && queue.editablePlanner.closed)
         #expect(poster.targets == [1,1,1])
         #expect(poster.calls == [.unicode("途中"), .unicode("結果"), .unicode("確定した文章")])
+        await focus.stop()
+    }
+
+    @MainActor @Test(arguments: [0, 1], [1, 2, 4])
+    func finalBlankLineKeepsAllRealBreaks(caretOffset: Int, breaks: Int) async throws {
+        let prefix = "既存の文🙂\n次の行。" + String(repeating: "\n", count: breaks)
+        let access = RangeAccess(text: prefix + "\n", caret: prefix.utf16.count + caretOffset)
+        access.state.withLock { $0.consumesEmptyLine = true }
+        let clock = MonotonicSessionClock()
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { 1 }, clock: clock)
+        let snapshot = await focus.prepare()
+        let context = InjectionContext(session: SessionID(), epoch: snapshot.epoch, target: try #require(snapshot.target.id))
+        let board = NSPasteboard.withUniqueName()
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: clock, pasteboard: board)
+        let bounds = try #require(await focus.dictationBounds(in: context))
+        let queue = InjectionQueue(sink: sink, clock: clock, context: context, allows: { true }, dictationBounds: bounds)
+        var failures: [SessionFailure] = []
+        queue.onFailure = { failures.append($0) }
+        for text in ["後", "あと", "あとで確定。"] {
+            queue.enqueue(EditableTextSnapshot(text: text, closesEditing: text == "あとで確定。"))
+            await queue.drain()
+            let actual = access.state.withLock { $0.text }
+            #expect(actual.value == prefix + text)
+            #expect(actual.selection == NSRange(location: (prefix + text).utf16.count, length: 0))
+        }
+        #expect(failures.isEmpty && queue.editablePlanner.closed)
+        #expect(poster.calls == [.unicode("後"), .unicode("あと"), .unicode("で確定。")])
         await focus.stop()
     }
 

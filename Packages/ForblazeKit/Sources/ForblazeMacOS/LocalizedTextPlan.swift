@@ -99,15 +99,20 @@ struct LocalizedTextPlan:Sendable {
     let restored:AccessibleTextState
 
     // 空段落の <br> が消える場合と、段落区切りの直後に入力された場合を発行後の本文で区別する。
-    func boundaryChange(for change: LocalizedTextReplacement, actual: AccessibleTextState) -> TextAcknowledgment.BoundaryChange? {
-        guard let bounds = change.dictationBounds, bounds.selected.isEmpty, change.expectedTail.isEmpty,
-              !change.replacement.isEmpty, bounds.after.first == "\n" else { return nil }
-        if original.value == "\n", actual.value.utf16.elementsEqual(change.replacement.utf16) {
-            return .consumedEmptyLine
+    func boundaryChange(for change: LocalizedTextReplacement, actual: AccessibleTextState)
+        -> (kind: TextAcknowledgment.BoundaryChange, caret: NSRange)? {
+        guard let bounds = change.dictationBounds, change.expectedTail.isEmpty,
+              !change.replacement.isEmpty else { return nil }
+        func verified(_ kind: TextAcknowledgment.BoundaryChange)
+            -> (kind: TextAcknowledgment.BoundaryChange, caret: NSRange)? {
+            guard let adjusted = kind.applying(to: bounds) else { return nil }
+            let expected = adjusted.before + change.replacement + adjusted.after
+            guard actual.value.utf16.elementsEqual(expected.utf16) else { return nil }
+            return (kind, NSRange(location: adjusted.before.utf16.count + change.replacement.utf16.count, length: 0))
         }
+        if let consumed = verified(.consumedEmptyLine) { return consumed }
         guard actual.paragraphBreaks.contains(bounds.before.utf16.count) else { return nil }
-        let expected = bounds.before + "\n" + change.replacement + bounds.after.dropFirst()
-        return actual.value.utf16.elementsEqual(expected.utf16) ? .nextParagraph : nil
+        return verified(.nextParagraph)
     }
 
     init(change:LocalizedTextReplacement,state:AccessibleTextState) throws(LocalizedEditDiagnostic.Reason) {

@@ -18,7 +18,28 @@ public struct TextAcknowledgment: Sendable {
     /// 論理的な末尾更新には含むが、実際には削除・再入力せず残した文字数。
     public let preservedSuffixCount:Int
     public let localizedDiagnostic:LocalizedEditDiagnostic?
-    public enum BoundaryChange: Sendable { case consumedEmptyLine, nextParagraph }
+    public enum BoundaryChange: Sendable {
+        case consumedEmptyLine, nextParagraph
+
+        package func applying(to bounds: DictationTextBounds) -> DictationTextBounds? {
+            guard bounds.selected.isEmpty else { return nil }
+            switch self {
+            case .consumedEmptyLine:
+                // 末尾の空行を表す <br> の前後どちらにカーソルが見えても、実際の改行は全て残す。
+                let prefix: String
+                if bounds.after == "\n" {
+                    prefix = bounds.before
+                } else if bounds.after.isEmpty, bounds.before.last == "\n" {
+                    prefix = String(bounds.before.dropLast())
+                } else { return nil }
+                guard prefix.isEmpty || prefix.last == "\n" else { return nil }
+                return .init(before: prefix, after: "")
+            case .nextParagraph:
+                guard bounds.after.first == "\n" else { return nil }
+                return .init(before: bounds.before + "\n", after: String(bounds.after.dropFirst()))
+            }
+        }
+    }
     let boundaryChange: BoundaryChange?
     var injectionFailure: SessionFailure {
         guard let diagnostic = localizedDiagnostic else { return .injection }
@@ -187,12 +208,8 @@ public struct TextIssueTiming:Sendable {
                     if acknowledgment.completed, let change = acknowledgment.boundaryChange {
                         // 最初の発行で確かめた段落境界だけを後続の仮表示と確定に引き継ぐ。
                         guard editablePlanner.issued.isEmpty, let bounds = dictationBounds,
-                              bounds.selected.isEmpty, bounds.after.first == "\n" else { fail(); break }
-                        switch change {
-                        case .consumedEmptyLine: dictationBounds = .init(before: "", after: "")
-                        case .nextParagraph:
-                            dictationBounds = .init(before: bounds.before + "\n", after: String(bounds.after.dropFirst()))
-                        }
+                              let adjusted = change.applying(to: bounds) else { fail(); break }
+                        dictationBounds = adjusted
                     }
                     switch value.content {
                     case .segment(let value):

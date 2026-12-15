@@ -150,6 +150,22 @@ struct ParagraphInputTests {
         let edited = try #require(changed.aligned(to: "前仮別"))
         #expect(plan.boundaryChange(for: change, actual: edited) == nil)
         let aligned = try #require(actual.aligned(to: "前仮後"))
-        #expect(plan.boundaryChange(for: change, actual: aligned) == .nextParagraph)
+        #expect(plan.boundaryChange(for: change, actual: aligned)?.kind == .nextParagraph)
+    }
+
+    @Test(arguments: [
+        ("本文", "\n", "本文後"),                      // 段落末の通常の改行
+        ("本文\n", "\n続き", "本文\n後続き"),          // 文中の空行
+        ("本文\n\n", "\n", "本文\n後"),              // 改行が二つ消えた
+        ("本文\n\n", "\n", "変更\n\n後"),            // 発行中に本文が変わった
+        ("本文\n\n", "\n", "本文\n\n後\n")           // 改行がそのまま残った
+    ])
+    func onlyATrailingPlaceholderCanDisappear(before: String, after: String, readback: String) throws {
+        let state = AccessibleTextState(value: before + after, selection: .init(location: before.utf16.count, length: 0), selectedText: "")
+        let change = LocalizedTextReplacement(expectedTail: "", replacement: "後", preservedSuffix: "",
+                                              dictationBounds: .init(before: before, after: after))
+        let plan = try LocalizedTextPlan(change: change, state: state)
+        let actual = AccessibleTextState(value: readback, selection: plan.replaced.selection, selectedText: "")
+        #expect(plan.boundaryChange(for: change, actual: actual) == nil)
     }
 }

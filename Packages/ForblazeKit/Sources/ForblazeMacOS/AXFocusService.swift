@@ -395,11 +395,10 @@ actor NativeFocusProbe<Access:FocusAccessibilityAccess>: FocusProbe {
         for attempt in 0...maxWaits {
             guard await authorized(),let element=await currentElement(),let actual=await read(element) else {return stopped()}
             let boundary = plan.boundaryChange(for: change, actual: actual)
-            var expectedCaret = plan.replaced.selection
-            if boundary == .nextParagraph { expectedCaret.location += 1 }
+            let expectedCaret = boundary?.caret ?? plan.replaced.selection
             if let boundary, actual.selection == expectedCaret, actual.selectedText.isEmpty {
                 editProgress.stage = .finished
-                return report(.applied, boundaryChange: boundary)
+                return report(.applied, boundaryChange: boundary.kind)
             }
             if actual.matches(plan.replaced) {
                 if plan.restored.selection == plan.replaced.selection {
