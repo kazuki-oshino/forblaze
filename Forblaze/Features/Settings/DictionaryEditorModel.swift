@@ -62,6 +62,7 @@ import ForblazeApplication
             original=loaded;text=loaded
             savedSnapshot=DictionarySnapshot(samples:"",personal:loaded)
             errorMessage=Self.validationMessage(loaded)
+            await refreshCandidates()
         } catch is CancellationError {
             errorMessage="読み込みを中止しました。もう一度読み込んでください。"
         } catch {
@@ -84,6 +85,7 @@ import ForblazeApplication
             try await store.saveText(draft,replacing:original)
             self.original=draft
             savedSnapshot=DictionarySnapshot(samples:"",personal:draft)
+            await refreshCandidates()
             return true
         } catch {
             errorMessage=Self.message(for:error,reading:false)
@@ -125,6 +127,63 @@ import ForblazeApplication
         default:return reading
             ? "辞書を読み込めませんでした。ファイルのアクセス権とUTF-8形式を確認して、再試行してください。"
             : "辞書を保存できませんでした。入力内容は残っています。アクセス権を確認して再試行してください。"
+        }
+    }
+
+    enum LearningAction { case accept(DictionaryRule), dismiss(DictionaryRule), reset }
+    private(set) var candidates: [CorrectionCandidate] = []
+    private(set) var learningError: String?
+    private(set) var changingCandidates = false
+
+    func recordCorrection(_ session: SessionID, from original: String, to edited: String) async -> CorrectionCandidate? {
+        guard let rule = CorrectionExtractor.extract(from: original, to: edited),
+              let learning = store as? any CorrectionStore else { return nil }
+        do {
+            let proposal = try await learning.record(rule, session: session)
+            await refreshCandidates()
+            return proposal
+        } catch {
+            learningError = "学習候補を保存できませんでした。"
+            return nil
+        }
+    }
+
+    private func refreshCandidates() async {
+        guard let learning = store as? any CorrectionStore else { return }
+        do {
+            candidates = try await learning.candidates()
+            learningError = nil
+        } catch {
+            candidates = []
+            learningError = "学習候補を読み込めませんでした。"
+        }
+    }
+
+    func updateLearning(_ action: LearningAction) async {
+        guard let learning = store as? any CorrectionStore, !changingCandidates else { return }
+        changingCandidates = true
+        defer { changingCandidates = false }
+        do {
+            switch action {
+            case .accept(let rule):
+                guard !isBusy, !canSave, source.isEmpty, replacement.isEmpty else {
+                    learningError = "編集中の辞書を閉じてから追加してください。"
+                    return
+                }
+                try await learning.accept(rule)
+                await load()
+            case .dismiss(let rule):
+                try await learning.dismiss(rule)
+                await refreshCandidates()
+            case .reset:
+                try await learning.resetLearning()
+                await refreshCandidates()
+            }
+        } catch {
+            await refreshCandidates()
+            learningError = (error as? DictionaryFailure) == .changed
+                ? "辞書または候補が変更されました。一覧を再読み込みしてください。"
+                : "変更を保存できませんでした。個人辞書を確認してください。"
         }
     }
 }

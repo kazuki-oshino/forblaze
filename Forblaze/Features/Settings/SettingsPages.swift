@@ -10,6 +10,7 @@ import ForblazeCore
                 SettingsRow(title:"使用するモデル",detail:engineDetail) {
                     Picker("使用するモデル",selection:$model.speechEngine) {
                         Text("Apple").tag(SpeechEngine.apple)
+                        Text("Haas-ja-v1.5").tag(SpeechEngine.haas)
                         Text("Cohere Transcribe 2 Nano（speech.cpp）").tag(SpeechEngine.cohereSpeechCPPNano)
                         Text("Cohere Transcribe 2（speech.cpp）").tag(SpeechEngine.cohereSpeechCPP)
                         Text("Cohere Transcribe 2 Nano").tag(SpeechEngine.cohereNano)
@@ -94,6 +95,7 @@ import ForblazeCore
     private var engineDetail:String {
         switch model.speechEngine {
         case .apple:"話している途中から文字を入力します。"
+        case .haas:"Haasで話しながら文字を入力し、停止時に末尾まで確定します。置換できない欄ではパネルに表示します。"
         case .cohereNano:"Nanoの途中結果を入力欄に表示し、停止時に確定します。置換できない欄ではパネルに表示します。"
         case .cohereFull, .cohereSpeechCPP, .cohereSpeechCPPNano:
             "Appleの途中結果を入力欄に表示し、停止時にCohereで確定します。置換できない欄ではパネルに表示します。"
@@ -110,6 +112,7 @@ import ForblazeCore
         default:
             switch model.speechEngine {
             case .apple: ""
+            case .haas: "約1.3 GBのモデルを初回に取得します。"
             case .cohereNano: "約530 MBのモデルを初回に取得します。"
             case .cohereFull: "約4.26 GBのモデルを初回に取得します。"
             case .cohereSpeechCPP: "約2.29 GBのモデルを初回に取得します。"
@@ -195,11 +198,13 @@ private struct SettingsBlazePreview:View {
 }
 
 @MainActor struct SettingsDictionaryPage:View {
-    let model:SettingsViewModel
+    @Bindable var model:SettingsViewModel
+    @State private var confirmReset = false
     let dictionary:DictionaryEditorModel
     let open:()->Void
     var body:some View {
         VStack(alignment:.leading,spacing:18) {
+            learning
             HStack(spacing:10) {
                 Text("登録済みの表記").font(.system(size:13,weight:.semibold))
                     .accessibilityAddTraits(.isHeader)
@@ -216,7 +221,7 @@ private struct SettingsBlazePreview:View {
                     .accessibilityIdentifier("reloadDictionaryList")
                 Button(action:open) {Label("辞書を編集…",systemImage:"square.and.pencil")}
                     .buttonStyle(SettingsActionStyle(prominent:true))
-                    .disabled(!model.editingReady || !model.sessionIdle || model.capturing || dictionary.isBusy)
+                    .disabled(!model.editingReady || !model.sessionIdle || model.capturing || dictionary.isBusy || dictionary.changingCandidates)
                     .accessibilityIdentifier("openDictionary")
             }
             if dictionary.isBusy || (dictionary.savedSnapshot==nil && dictionary.errorMessage==nil) {
@@ -246,6 +251,57 @@ private struct SettingsBlazePreview:View {
             }
         }.task {await dictionary.load()}
     }
+    private var learning: some View {
+        SettingsGroup(title: "学習候補") {
+            SettingsCard {
+                SettingsToggleRow(title: "修正から学習する",
+                    detail: "CohereまたはHaasの確定後15秒間、日本語から英字への修正をこのMacに記録します。別の録音で同じ修正を2回すると、登録を提案します。",
+                    identifier: "learnCorrections", isOn: $model.learnCorrections)
+                    .disabled(!model.canEditOptions)
+                if !dictionary.candidates.isEmpty {
+                    LazyVStack(spacing: 0) {
+                        ForEach(dictionary.candidates, id: \.rule.source) { candidate in
+                            Divider().padding(.horizontal, 18)
+                            HStack(spacing: 10) {
+                                Text(candidate.rule.source).frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "arrow.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+                                Text(candidate.rule.replacement).frame(maxWidth: .infinity, alignment: .leading)
+                                Text("\(candidate.count)回").font(.caption).foregroundStyle(.secondary)
+                                Button("見送る") { Task { await dictionary.updateLearning(.dismiss(candidate.rule)) } }
+                                    .buttonStyle(SettingsActionStyle())
+                                    .help("この表記の候補を30日間非表示にします")
+                                Button("追加") { Task { await dictionary.updateLearning(.accept(candidate.rule)) } }
+                                    .buttonStyle(SettingsActionStyle(prominent: true))
+                                    .accessibilityLabel("\(candidate.rule.source)を\(candidate.rule.replacement)として追加")
+                            }.font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 18).padding(.vertical, 10)
+                        }
+                    }.disabled(!canChangeCandidates)
+                }
+            }
+            if let error = dictionary.learningError {
+                SettingsNote(text: error, symbol: "exclamationmark.triangle", warning: true)
+            }
+            HStack {
+                Text("追加した表記だけを次回から置換します。候補は30日間保存します。")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("学習履歴をリセット…") { confirmReset = true }
+                    .buttonStyle(.link).font(.system(size: 11)).disabled(!canChangeCandidates)
+                    .alert("学習履歴をリセットしますか？", isPresented: $confirmReset) {
+                        Button("リセット", role: .destructive) { Task { await dictionary.updateLearning(.reset) } }
+                        Button("キャンセル", role: .cancel) {}
+                    } message: {
+                        Text("候補と見送りの履歴を消去します。個人辞書に登録した表記は残ります。")
+                    }
+            }
+        }
+    }
+
+    private var canChangeCandidates: Bool {
+        model.canEditOptions && !dictionary.changingCandidates && !dictionary.isBusy
+    }
+
     private var hints:[String] {dictionary.savedSnapshot?.recognitionVocabulary.terms ?? []}
     private var rules:some View {
         SettingsCard {

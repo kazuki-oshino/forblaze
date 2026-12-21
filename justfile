@@ -210,3 +210,16 @@ punctuation-ensemble-evaluate backend policy output:
       *) echo 'backendはlayaまたはjev-style' >&2; exit 2 ;;
     esac
     sandbox-exec -p '(version 1) (allow default) (deny network*)' "$evaluation_python" scripts/run_punctuation_ensemble.py evaluate --backend '{{backend}}' --input '{{policy}}' --output '{{output}}'
+
+# 導入済みのHaasで途中表示と末尾の確定を検証。マイクや入力欄は使わない
+test-haas:
+    #!/usr/bin/env python3
+    import os, subprocess, tempfile, wave
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder) / "speech"
+        subprocess.run(["say", "-v", "Kyoko", "-o", str(base.with_suffix(".aiff")), "えーと、明日の午後三時に、いや、四時に会議を変更してください。フォルブレイズの音声入力をテストしています。"], check=True)
+        subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(base.with_suffix(".aiff")), str(base.with_suffix(".wav"))], check=True)
+        with wave.open(str(base.with_suffix(".wav"))) as audio:
+            base.write_bytes(audio.readframes(audio.getnframes()))
+        subprocess.run(["just", "test-one", "cohere", "HaasRecognizerTests"], env=dict(os.environ, FORBLAZE_HAAS_TEST_PCM=str(base)), check=True)

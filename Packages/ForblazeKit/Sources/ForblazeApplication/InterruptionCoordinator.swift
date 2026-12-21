@@ -13,7 +13,7 @@ public enum SystemInterruption:Sendable {case locked,sleep,audioChanged,permissi
         case .permissionsLost,.tapDisabled:reason = .permissionLost
         default:reason = .interrupted
         }
-        if session.state.phase != .idle {session.send(.interrupt(reason))}
+        session.send(.interrupt(reason))
         trigger.setEnabled(false);trigger.resetKeys()
         if case .tapDisabled=event {onResume?()}
     }

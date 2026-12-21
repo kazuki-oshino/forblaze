@@ -31,6 +31,10 @@ import ForblazeApplication
         get {preferences?.punctuationCorrection ?? false}
         set {setOption(.punctuationCorrection,enabled:newValue)}
     }
+    var learnCorrections:Bool {
+        get {preferences?.learnCorrections ?? false}
+        set {setOption(.learnCorrections,enabled:newValue)}
+    }
     var speechCPPCleanTranscript:Bool {
         get {preferences?.speechCPPCleanTranscript ?? false}
         set {setOption(.speechCPPCleanTranscript,enabled:newValue)}

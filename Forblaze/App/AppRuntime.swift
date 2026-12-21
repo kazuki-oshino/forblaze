@@ -11,6 +11,7 @@ import ForblazeCohere
     let permissions=ApplePermissionService()
     let trigger=CGEventTriggerMonitor()
     let speech:DictationSpeechService
+    private let haasModel=HaasModel()
     private let nanoModel=CohereNanoModel()
     private let fullModel=CohereModel(.full)
     private let speechCPPModel=CohereModel(.speechCPP)
@@ -34,6 +35,8 @@ import ForblazeCohere
     private let sounds=RecordingSoundPlayer()
     let settingsModel:SettingsViewModel
     let settingsWindow:SettingsWindowController
+    private let editor: DictionaryEditorModel
+    private let proposal = CorrectionProposalController()
     private var settingsTask:Task<Void,Never>?
     private var refreshTask:Task<Void,Never>?
     private var quitTask:Task<Void,Never>?
@@ -45,7 +48,8 @@ import ForblazeCohere
                                      cohereTranscribe:{try await nanoModel.transcribe($0)},
                                      cohereFullTranscribe:{try await fullModel.transcribe($0)},
                                      cohereSpeechCPPTranscribe:{try await speechCPPModel.transcribe($0)},
-                                     cohereSpeechCPPNanoTranscribe:{try await speechCPPNanoModel.transcribe($0)})
+                                     cohereSpeechCPPNanoTranscribe:{try await speechCPPNanoModel.transcribe($0)},
+                                     haasRecognizer:haasModel.recognizer)
         let store=UserDefaultsSettingsStore(defaults:UserDefaults.standard)
         let jev=JevConfiguration.load(developmentFile:Bundle.main.object(forInfoDictionaryKey:"ForblazeEnvironmentFile") as? String)
         input=LiveInputSession(focus:focus,dictionary:dictionary,sink:CGEventTextSink(focus:focus,clock:clock),clock:clock,punctuationService:jev.map {JevPunctuationService(configuration:$0,log:JevUsageLog())},clipboard:SystemClipboardWriter(),diagnostics:diagnostics)
@@ -68,11 +72,20 @@ import ForblazeCohere
         trigger.preservesRecordingAtPoint={ [weak presenter] in presenter?.containsPanel(at:$0) ?? false }
         settingsModel=SettingsViewModel(session:session,settings:settings,voiceSettings:voiceSettings,issues:{ [weak input] in input?.dictionaryIssues ?? [] },observations:{ [weak speech] in speech?.observations ?? [] })
         settingsModel.punctuationAvailable=jev != nil
-        settingsWindow=SettingsWindowController(model:settingsModel,dictionary:DictionaryEditorModel(store:dictionary))
+        editor = DictionaryEditorModel(store: dictionary)
+        settingsWindow=SettingsWindowController(model:settingsModel,dictionary:editor)
+        applyLearningSettings()
         speech.farField=settings.current?.farField ?? true
         speech.prewarmEnabled=settings.current?.prewarmRecognition ?? false
         speech.bufferSize=settings.current?.speechBufferSize ?? .standard
-        voice.onChange = { [weak self] in self?.refreshPanels() }
+        voice.onChange = { [weak self] in
+            guard let self else { return }
+            if self.voice.phase != .idle {
+                self.input.cancelCorrectionObservation()
+                self.proposal.hide()
+            }
+            self.refreshPanels()
+        }
         trigger.onDisabled = { [weak self] in
             self?.permissions.eventTap = .failed
             self?.interrupt(.tapDisabled)
@@ -87,6 +100,7 @@ import ForblazeCohere
         settingsModel.onLoginChanged={ [weak loginItems] in loginItems?.setEnabled($0) }
         settingsModel.updateLogin(status:loginItems.status,error:nil)
         composition.onChange={ [weak self] in
+            if self?.session.state.phase == .preparing { self?.proposal.hide() }
             self?.settingsModel.synchronize()
             self?.refreshPanels()
         }
@@ -96,14 +110,16 @@ import ForblazeCohere
             self?.speech.prewarmEnabled=self?.settings.current?.prewarmRecognition ?? false
             self?.speech.bufferSize=self?.settings.current?.speechBufferSize ?? .standard
             self?.model.forblazeMode=self?.settings.current?.forblazeMode ?? false
+            self?.applyLearningSettings()
             self?.applySpeechSettings()
             self?.presenter.refresh()
         }
-        nanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereNano) }
-        fullModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereFull) }
-        speechCPPModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereSpeechCPP) }
-        speechCPPNanoModel.onChange={ [weak self] in self?.cohereModelChanged(.cohereSpeechCPPNano) }
-        settingsModel.onDownloadModel={ [weak self] in self?.selectedCohereModel?.download() }
+        haasModel.onChange={ [weak self] in self?.localModelChanged(.haas) }
+        nanoModel.onChange={ [weak self] in self?.localModelChanged(.cohereNano) }
+        fullModel.onChange={ [weak self] in self?.localModelChanged(.cohereFull) }
+        speechCPPModel.onChange={ [weak self] in self?.localModelChanged(.cohereSpeechCPP) }
+        speechCPPNanoModel.onChange={ [weak self] in self?.localModelChanged(.cohereSpeechCPPNano) }
+        settingsModel.onDownloadModel={ [weak self] in self?.selectedLocalModel?.download() }
         speech.onLevel={ [weak model] in model?.level=$0 }
         speech.onProgress={ [weak model] in model?.modelProgress=$0 }
         composition.onSoundCue={ [weak sounds] cue,completion in
@@ -127,6 +143,7 @@ import ForblazeCohere
 
     private func interrupt(_ event: SystemInterruption) {
         speech.setPreparationAvailable(false)
+        proposal.hide()
         presenter.stopEffects()
         // 日本語の音声認識が未準備でも、選択範囲の読み上げは使える。
         if case .permissionsLost = event, eligibility.value.hasShortcutAccess {
@@ -151,14 +168,29 @@ import ForblazeCohere
         if case .audioChanged = event, !suspended { refresh(recovering: true) }
     }
 
-    private var selectedCohereModel:CohereModel? {
+    private var selectedLocalModel:LocalSpeechModel? {
         switch permissions.speechEngine {
         case .apple:nil
+        case .haas:haasModel
         case .cohereNano:nanoModel
         case .cohereFull:fullModel
         case .cohereSpeechCPP:speechCPPModel
         case .cohereSpeechCPPNano:speechCPPNanoModel
         }
+    }
+    private func applyLearningSettings() {
+        composition.configureLearning(input: input, dictionary: editor) { [weak self] candidate in
+            self?.proposal.show(candidate) { [weak self] choice in
+                guard let self, self.settings.current?.learnCorrections == true else { return }
+                Task {
+                    await self.editor.updateLearning(choice)
+                    if let error = self.editor.learningError, self.session.state.phase == .idle {
+                        self.proposal.showError(error)
+                    }
+                }
+            }
+        }
+        if input.onCorrection == nil { proposal.hide() }
     }
     private func applySpeechSettings() {
         let preferences=settings.current
@@ -167,28 +199,29 @@ import ForblazeCohere
         speechCPPNanoModel.useCleanTranscript=cleanTranscript
         let engine=preferences?.speechEngine ?? .apple
         guard permissions.speechEngine != engine else {return}
+        if permissions.speechEngine == .haas {haasModel.unload()}
         speech.selectEngine(engine)
         permissions.speechEngine=engine
-        let cohereModel=selectedCohereModel
-        permissions.cohereModelStatus=cohereModel?.status ?? .missing
-        settingsModel.downloadProgress=cohereModel?.downloadProgress
+        let localModel=selectedLocalModel
+        permissions.cohereModelStatus=localModel?.status ?? .missing
+        settingsModel.downloadProgress=localModel?.downloadProgress
         var availability=eligibility.value
         availability.speechEngine=engine
-        availability.model=cohereModel?.status ?? .unknown
+        availability.model=localModel?.status ?? .unknown
         publishAvailability(availability)
-        cohereModel?.prepareIfInstalled()
+        localModel?.prepareIfInstalled()
         refresh()
     }
-    private func cohereModelChanged(_ engine:SpeechEngine) {
-        guard permissions.speechEngine==engine,let cohereModel=selectedCohereModel else {return}
-        settingsModel.downloadProgress=cohereModel.downloadProgress
-        guard permissions.cohereModelStatus != cohereModel.status else {return}
-        permissions.cohereModelStatus=cohereModel.status
+    private func localModelChanged(_ engine:SpeechEngine) {
+        guard permissions.speechEngine==engine,let localModel=selectedLocalModel else {return}
+        settingsModel.downloadProgress=localModel.downloadProgress
+        guard permissions.cohereModelStatus != localModel.status else {return}
+        permissions.cohereModelStatus=localModel.status
         var availability=eligibility.value
-        availability.model=cohereModel.status
+        availability.model=localModel.status
         publishAvailability(availability)
         presenter.refresh()
-        if cohereModel.status == .installed || cohereModel.status == .failed {refresh()}
+        if localModel.status == .installed || localModel.status == .failed {refresh()}
     }
     private func publishAvailability(_ availability:Availability) {
         guard availability.speechEngine == permissions.speechEngine else {return}
@@ -217,6 +250,8 @@ import ForblazeCohere
         }
     }
     func openSettings() {
+        proposal.hide()
+        input.cancelCorrectionObservation()
         let previous=settingsTask
         settingsTask=Task { [self] in
             await previous?.value
@@ -229,6 +264,7 @@ import ForblazeCohere
     func quit() {NSApplication.shared.terminate(nil)}
     func prepareTermination() {
         guard quitTask==nil else {return}
+        proposal.hide()
         suspended = true
         voice.dismiss()
         presenter.shutdown()
@@ -240,7 +276,7 @@ import ForblazeCohere
             settingsTask?.cancel();await settingsTask?.value
             refreshTask?.cancel();await refreshTask?.value
             await session.shutdown();composition.restoreOutputVolume()
-            await speech.closePreparation();await nanoModel.close();await fullModel.close()
+            await speech.closePreparation();await haasModel.close();await nanoModel.close();await fullModel.close()
             await speechCPPModel.close();await speechCPPNanoModel.close()
             trigger.stop();await diagnostics.close();NSApplication.shared.reply(toApplicationShouldTerminate:true)
         }

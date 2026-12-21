@@ -47,9 +47,24 @@ struct CohereModelAssets: Sendable {
     private let remote:URL
     private let files:[ModelFile]
 
+    static let haas = CohereModelAssets(
+        subpath: "third-intelligence/Haas-ja-v1.5-CoreML/resolve/d94a9ea278fe0b23d2e4fcc3c4d5e11d547ee061/Haas-ja-v1.5-fp16/",
+        name: "Haas-ja-v1.5-fp16", files: [
+            .init("config.json",916,"49a2d989a6e4175513d5714c42ea52c493e2527f946227c92415b1d968b27841"),
+            .init("decoder.bin",25019004,"204b6001f3b2e7b7bd0e1092f74b2ce65eac72ba6fb7016ea93a9c59aa74a02a"),
+            .init("encoder.mlpackage/Data/com.apple.CoreML/model.mlmodel",4270166,"d19a17a376bfe932cb9667c9bdeda18fd4c4456f271e476f70c021e78a987309"),
+            .init("encoder.mlpackage/Data/com.apple.CoreML/weights/weight.bin",1268065344,"90a686077c009938e203f5c48f3b6889a4b8922805c7f08adc184f615783c4d1"),
+            .init("encoder.mlpackage/Manifest.json",617,"2fdbb8a16fbdd4e4784342cb1e449ecc98b0f4fa7f3d9b66039597a2305b2d95"),
+            .init("mel_filterbank.f32",131584,"eb5cf9eb93b8038062ebc849b14ec85098abe1c915bc22262be8ad336bcf563a"),
+            .init("mel_window.f32",1600,"6a66c2c694505b41b8987c4885a618e1a32612b43a4935a208a3c9c956b22d02"),
+            .init("tokenizer.json",405686,"84b89b105a1fad5df41331da14326f3edb80ecb9970a9bda5f1892b5c278a832"),
+            .init("vocab.json",23661,"156c91933e9297a962ace483cf6a82af744e973c68ed6087b9b283ea0ed5c0d0"),
+        ])
+
     init(_ variant:CohereModel.Variant) {
         let subpath:String
         let name:String
+        let files:[ModelFile]
         switch variant {
         case .nano:
             subpath="FluidInference/cohere-transcribe-2.0-nano-coreml/resolve/98f452ae43451bd13c66d9a9ef697f439c5e8a61/q8/"
@@ -68,6 +83,11 @@ struct CohereModelAssets: Sendable {
             name="CohereSpeechCPPNano-v0.15.0-Q8"
             files=[.init(Self.speechCPPNanoFilename,493_259_520,"5c697c255404e2dfc006c96500d34db677f2c750172065f5ff1ff3ce982fc672")]
         }
+        self.init(subpath: subpath, name: name, files: files)
+    }
+
+    private init(subpath: String, name: String, files: [ModelFile]) {
+        self.files = files
         remote=URL(string:"https://huggingface.co/"+subpath)!
         directory=FileManager.default.homeDirectoryForCurrentUser
             .appending(path:"Library/Application Support/forblaze/Models/"+name,directoryHint:.isDirectory)

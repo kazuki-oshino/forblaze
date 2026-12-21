@@ -6,6 +6,8 @@ import ForblazeApplication
     var onChange:((FocusSnapshot)->Void)?
     var snapshot=FocusSnapshot(target:.init(id:nil,capability:.unavailable),epoch:.init(1))
     func read() async -> FocusSnapshot {snapshot}
+    var prompt: RexPrompt?
+    func rexPrompt(in context: InjectionContext) async -> RexPrompt? { prompt }
     var supportsRange = false
     func dictationBounds(in context: InjectionContext) async -> DictationTextBounds? {
         supportsRange ? .init(before: "", after: "") : nil
@@ -105,7 +107,21 @@ private actor GuidanceDictionary:DictionaryStore {
         }
     }
 
-    @Test(arguments: [SpeechEngine.cohereNano, .cohereFull, .cohereSpeechCPP, .cohereSpeechCPPNano])
+    @Test(arguments: ["", "既存の入力"])
+    func haasOnlyUsesEmptyRexPrompts(text: String) async {
+        let focus = GuidanceFocus(), store = StoreFake()
+        focus.snapshot = .init(target: .init(id: .init(process: 1, element: 1), capability: .editable), epoch: .init(1))
+        focus.prompt = .init(agent: .codex, text: text)
+        store.value = .valid(.init(speechEngine: .haas))
+        let input = LiveInputSession(focus: focus, dictionary: GuidanceDictionary(), sink: GuidanceSink(), clock: ClockFake())
+        let app = AppComposition(speech: GuidanceSpeech(), clock: ClockFake(), trigger: TriggerFake(), store: store, input: input)
+        app.session.toggle()
+        await app.session.awaitPreparation()
+        #expect(input.previewsInRex == text.isEmpty)
+        await app.session.shutdown()
+    }
+
+    @Test(arguments: [SpeechEngine.cohereNano, .cohereFull, .cohereSpeechCPP, .cohereSpeechCPPNano, .haas])
     func previewFailureContinuesInPanelAndCopiesOnlyTheFinal(engine: SpeechEngine) async throws {
         let focus = GuidanceFocus(), sink = GuidanceSink(), store = StoreFake(), clipboard = GuidanceClipboard()
         focus.snapshot = .init(target: .init(id: .init(process: 1, element: 1), capability: .editable), epoch: .init(1))

@@ -29,6 +29,7 @@ public typealias AppleSpeechService = DictationSpeechService
     public var onLevel: ((Float) -> Void)?
     public var onProgress: ((Double) -> Void)?
     private let apple: any SpeechBackend
+    private let haas: (any SpeechBackend)?
     private let nano: (any SpeechBackend)?
     private let full: (any SpeechBackend)?
     private let speechCPP: (any SpeechBackend)?
@@ -45,17 +46,21 @@ public typealias AppleSpeechService = DictationSpeechService
                             cohereTranscribe:@escaping @Sendable ([Float]) async throws -> String,
                             cohereFullTranscribe:(@Sendable ([Float]) async throws -> String)?=nil,
                             cohereSpeechCPPTranscribe:(@Sendable ([Float]) async throws -> String)?=nil,
-                            cohereSpeechCPPNanoTranscribe:(@Sendable ([Float]) async throws -> String)?=nil) {
+                            cohereSpeechCPPNanoTranscribe:(@Sendable ([Float]) async throws -> String)?=nil,
+                            haasRecognizer:(any StreamingRecognizer)?=nil) {
         self.init(backend:NativeSpeechBackend(clock:clock,diagnostics:diagnostics),
                   nano:CohereNanoSpeechBackend(clock:clock,transcribe:cohereTranscribe),
                   full:cohereFullTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0)},
                   speechCPP:cohereSpeechCPPTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0,parallelPreview:true)},
-                  speechCPPNano:cohereSpeechCPPNanoTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0,parallelPreview:true)})
+                  speechCPPNano:cohereSpeechCPPNanoTranscribe.map {NativeSpeechBackend(clock:clock,diagnostics:diagnostics,fullTranscribe:$0,parallelPreview:true)},
+                  haas:haasRecognizer.map { HaasSpeechBackend(clock:clock,recognizer:$0) })
     }
     init(backend:any SpeechBackend,nano:(any SpeechBackend)?=nil,full:(any SpeechBackend)?=nil,
-         speechCPP:(any SpeechBackend)?=nil,speechCPPNano:(any SpeechBackend)?=nil) {
+         speechCPP:(any SpeechBackend)?=nil,speechCPPNano:(any SpeechBackend)?=nil,haas:(any SpeechBackend)?=nil) {
+        self.haas=haas
         apple=backend;self.nano=nano;self.full=full;self.speechCPP=speechCPP;self.speechCPPNano=speechCPPNano
         connect(backend)
+        if let haas {connect(haas)}
         if let nano {connect(nano)}
         if let full {connect(full)}
         if let speechCPP {connect(speechCPP)}
@@ -64,6 +69,7 @@ public typealias AppleSpeechService = DictationSpeechService
     private func backend(for engine:SpeechEngine) -> (any SpeechBackend)? {
         switch engine {
         case .apple:apple
+        case .haas:haas
         case .cohereNano:nano
         case .cohereFull:full
         case .cohereSpeechCPP:speechCPP

@@ -24,6 +24,16 @@ import ForblazeCore
     public var copyToClipboardEnabled:()->Bool={false}
     public var balancedInputEnabled:()->Bool={false}
     public var onPreview:((String)->Void)?
+    private var correction: CorrectionObservation?
+    private var observationTask: Task<Void, Never>?
+    public var onCorrection: ((SessionID, String, String) -> Void)? {
+        didSet { if onCorrection == nil { cancelCorrectionObservation() } }
+    }
+    public func manualEdit() { correction?.manualEdit() }
+    public func cancelCorrectionObservation() {
+        correction = nil
+        observationTask?.cancel()
+    }
     private var state=SessionState()
     public private(set) var context:InjectionContext?
     public private(set) var dictionaryIssues:[DictionaryIssue]=[]
@@ -39,7 +49,9 @@ import ForblazeCore
         self.clipboard=clipboard
         self.diagnostics=diagnostics
         focus.onChange={ [weak self] snapshot in
-            guard let self,let context=self.context else {return}
+            guard let self else {return}
+            self.cancelCorrectionObservation()
+            guard let context=self.context else {return}
             if snapshot.epoch != context.epoch || snapshot.target.id != context.target || !snapshot.target.permitsInput {
                 self.onTargetChanged?(context.session,snapshot.epoch,snapshot.inputIssue ?? .changed)
                 self.punctuation?.invalidate();self.queue?.invalidate()
@@ -49,6 +61,9 @@ import ForblazeCore
     public func update(_ state:SessionState) {
         if previewsInField, state.phase == .finishing, self.state.phase == .listening {
             queue?.stopPreviews()
+        }
+        if state.phase == .preparing || state.finishesForRecovery || state.lastError != nil {
+            cancelCorrectionObservation()
         }
         if state.phase == .preparing,self.state.phase != .preparing {recoveryText=nil}
         if state.phase == .stopping,self.state.phase == .listening || self.state.phase == .finishing,clipboard != nil {
@@ -69,6 +84,8 @@ import ForblazeCore
         return true
     }
     public func prepare(session:SessionID) async throws -> TargetEpoch {
+        cancelCorrectionObservation()
+        await observationTask?.value
         await close();try Task.checkCancellation()
         let target=await focus.prepare();try Task.checkCancellation()
         if let issue=target.inputIssue {throw SessionFailure.target(issue)}
@@ -175,8 +192,29 @@ import ForblazeCore
     public func drain() async {
         await punctuation?.finish()
         await queue?.drain()
-        if usesRecordingFinal, clipboardText != nil, queue?.editablePlanner.closed == true {
-            clipboardText = latestRecognitionText
+        guard usesRecordingFinal, let queue, queue.editablePlanner.closed else { return }
+        if clipboardText != nil { clipboardText = latestRecognitionText }
+        guard onCorrection != nil, correction == nil, previewsInField, let context,
+              state.phase == .finishing, state.allows(context.session, context.epoch),
+              let bounds = queue.dictationBounds, let text = latestRecognitionText else { return }
+        correction = CorrectionObservation(context: context, original: text, bounds: bounds, publishedAt: clock.elapsed)
+    }
+    private func stopFocusAfterObservation() async {
+        guard observationTask == nil else { return }
+        guard let candidate = correction, await candidate.verify(in: focus, clock: clock),
+              correction === candidate else {
+            correction = nil
+            await focus.stop()
+            return
+        }
+        observationTask = Task { [weak self, focus, clock] in
+            let result = await candidate.observe(in: focus, clock: clock)
+            if self?.correction === candidate {
+                self?.correction = nil
+                if let result { self?.onCorrection?(candidate.context.session, candidate.original, result) }
+            }
+            await focus.stop()
+            self?.observationTask = nil
         }
     }
     public func close() async {
@@ -184,7 +222,7 @@ import ForblazeCore
         usesRecordingFinal = false;previewsInField = false
         context=nil;punctuation?.invalidate()
         await queue?.close();await punctuation?.close();punctuation=nil;queue=nil;transform=TextTransform {$0}
-        await focus.stop()
+        await stopFocusAfterObservation()
         let text=clipboardText;clipboardText=nil
         if let text,!text.isEmpty {clipboard?.write(text)}
     }

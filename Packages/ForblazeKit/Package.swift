@@ -11,7 +11,9 @@ let package = Package(
         .target(name: "ForblazeCore"),
         .target(name: "ForblazeApplication", dependencies: ["ForblazeCore"]),
         .target(name: "ForblazeMacOS", dependencies: ["ForblazeApplication", "ForblazeCore"]),
-        .target(name: "ForblazeCohere", dependencies: ["ForblazeApplication", .product(name: "FluidAudio", package: "FluidAudio")]),
+        // Haas-ASR b4c7a4f の Swift ライブラリ。上流と同じ言語モードで分離する。
+        .target(name: "HaasCoreML", resources: [.copy("PrivacyInfo.xcprivacy")], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "ForblazeCohere", dependencies: ["ForblazeApplication", "HaasCoreML", .product(name: "FluidAudio", package: "FluidAudio")]),
         .target(name: "ForblazeTestSupport", path: "Tests/Support"),
         .testTarget(name: "ForblazeCoreTests", dependencies: ["ForblazeCore", "ForblazeTestSupport"]),
         .testTarget(name: "ForblazeApplicationTests", dependencies: ["ForblazeApplication", "ForblazeCore", "ForblazeTestSupport"]),

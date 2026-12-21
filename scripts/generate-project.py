@@ -18,12 +18,14 @@ sounds=sorted(root.glob('Forblaze/Resources/Sounds/*.wav'))
 catalogs=sorted(root.glob('Forblaze/Resources/*.xcassets'))
 assets=sorted(p for catalog in catalogs for p in catalog.rglob('*') if p.is_file() and p.name!='.DS_Store')
 notices=root/'Forblaze/Resources/ThirdParty/speech-cpp-licenses.txt'
+haas_license=root/'Forblaze/Resources/ThirdParty/haas-license.txt'
 bundle_speech_cpp='scripts/bundle-speech-cpp.py'
-identity_files=sorted(files+sounds+assets+list(root.glob('Packages/ForblazeKit/Sources/**/*.swift'))+[root/'Forblaze/Info.plist',root/'Forblaze/forblaze.entitlements',root/'Packages/ForblazeKit/Package.swift',notices,root/bundle_speech_cpp])
+identity_files=sorted(files+sounds+assets+list(root.glob('Packages/ForblazeKit/Sources/**/*.swift'))+[root/'Forblaze/Info.plist',root/'Forblaze/forblaze.entitlements',root/'Packages/ForblazeKit/Package.swift',notices,haas_license,root/bundle_speech_cpp])
 build_identity=hashlib.sha256(b''.join(str(p.relative_to(root)).encode()+b'\0'+p.read_bytes() for p in identity_files)).hexdigest()[:16]
 refs = {str(p.relative_to(root)): ref(p.relative_to(root), 'sourcecode.swift') for p in files+tests}
 sound_refs={str(p.relative_to(root)):ref(p.relative_to(root),'audio.wav') for p in sounds}
 catalog_refs={str(p.relative_to(root)):ref(p.relative_to(root),'folder.assetcatalog') for p in catalogs}
+haas_ref=ref(haas_license.relative_to(root),'text')
 notices_ref=ref(notices.relative_to(root),'text')
 package = obj('package', 'isa = XCLocalSwiftPackageReference; relativePath = Packages/ForblazeKit;')
 products=[]; targets=[]
@@ -45,8 +47,9 @@ for target in ('Forblaze', 'ForblazeTests'):
     if isapp:
         sound_builds=[obj('soundbuild'+name,f'isa = PBXBuildFile; fileRef = {key};') for name,key in sound_refs.items()]
         catalog_builds=[obj('catalogbuild'+name,f'isa = PBXBuildFile; fileRef = {key};') for name,key in catalog_refs.items()]
+        haas_build=obj('haaslicense', f'isa = PBXBuildFile; fileRef = {haas_ref};')
         notices_build=obj('speechcppnotices', f'isa = PBXBuildFile; fileRef = {notices_ref};')
-        phases.append(obj('resources',f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {arr(sound_builds+catalog_builds+[notices_build])}; runOnlyForDeploymentPostprocessing = 0;'))
+        phases.append(obj('resources',f'isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = {arr(sound_builds+catalog_builds+[notices_build,haas_build])}; runOnlyForDeploymentPostprocessing = 0;'))
         bundle_command=f'python3 "$SRCROOT/{bundle_speech_cpp}" "$TARGET_BUILD_DIR/$EXECUTABLE_FOLDER_PATH/speech"'
         phases.append(obj('bundlespeechcpp',f'isa = PBXShellScriptBuildPhase; name = "Bundle speech.cpp"; buildActionMask = 2147483647; files = (); inputPaths = ("$(SRCROOT)/{bundle_speech_cpp}"); outputPaths = ("$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/speech"); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {quoted(bundle_command)};'))
     configs=[]
@@ -61,7 +64,7 @@ for target in ('Forblaze', 'ForblazeTests'):
     tid=obj(target, f'isa = PBXNativeTarget; name = {target}; productName = {target}; productReference = {product}; productType = {quoted("com.apple.product-type.application" if isapp else "com.apple.product-type.bundle.unit-test")}; buildConfigurationList = {configlist}; buildPhases = {arr(phases)}; dependencies = (); packageProductDependencies = {arr(dependencies)};')
     targets.append(tid)
 pg=obj('products', f'isa = PBXGroup; name = Products; children = {arr(products)}; sourceTree = "<group>";')
-group=obj('rootgroup', f'isa = PBXGroup; children = {arr(list(refs.values())+list(sound_refs.values())+list(catalog_refs.values())+[notices_ref,pg])}; sourceTree = "<group>";')
+group=obj('rootgroup', f'isa = PBXGroup; children = {arr(list(refs.values())+list(sound_refs.values())+list(catalog_refs.values())+[notices_ref,haas_ref,pg])}; sourceTree = "<group>";')
 configs=[obj('project'+m, f'isa = XCBuildConfiguration; name = {m}; buildSettings = {{ ARCHS = arm64; }};') for m in ('Debug','Release')]
 cl=obj('projectconfig', f'isa = XCConfigurationList; buildConfigurations = {arr(configs)}; defaultConfigurationName = Debug;')
 pr=obj('project', f'isa = PBXProject; attributes = {{ LastUpgradeCheck = 2630; }}; buildConfigurationList = {cl}; compatibilityVersion = "Xcode 15.0"; developmentRegion = ja; knownRegions = (ja, en, Base); mainGroup = {group}; productRefGroup = {pg}; projectDirPath = ""; projectRoot = ""; targets = {arr(targets)}; packageReferences = {arr([package])};')

@@ -10,7 +10,9 @@ import ForblazeMacOS
         let previousJSON=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(previous)) as? [String:Any])
         #expect(previousJSON["speechEngine"] as? String == "apple")
         #expect(previousJSON["speechCPPCleanTranscript"] as? Bool == false)
+        #expect(previousJSON["learnCorrections"] as? Bool == false)
         var upgraded=previousJSON
+        upgraded["learnCorrections"]=true
         upgraded["speechEngine"]="cohereNano"
         upgraded["speechCPPCleanTranscript"]=true
         let nano=try JSONDecoder().decode(AppSettings.self,from:JSONSerialization.data(withJSONObject:upgraded))
@@ -22,6 +24,7 @@ import ForblazeMacOS
         let restored=try #require(JSONSerialization.jsonObject(with:JSONEncoder().encode(loaded)) as? [String:Any])
         #expect(restored["speechEngine"] as? String == "cohereNano")
         #expect(loaded.speechCPPCleanTranscript)
+        #expect(restored["learnCorrections"] as? Bool == true)
         #expect(loaded.binding==previous.binding)
     }
     @Test func outputSilencingIsOptInAndSurvivesReload() throws {

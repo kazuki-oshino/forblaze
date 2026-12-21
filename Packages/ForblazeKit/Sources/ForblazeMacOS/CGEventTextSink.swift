@@ -76,8 +76,11 @@ enum UnicodeChunks {
             guard permit(),!Task.isCancelled,target.epoch==context.epoch,target.target.id==context.target,target.target.permitsInput else {return nil}
             return target.target.capability
         }
+        func current() -> Bool {
+            permit() && !Task.isCancelled && axFocus?.isCurrent(context) != false
+        }
         func post(_ stroke:TextStroke)->Bool {
-            guard permit(),!Task.isCancelled,axFocus?.isCurrent(context) != false else {return false}
+            guard current() else {return false}
             let target = context.rexPrompt == nil && edit.localized?.dictationBounds == nil ? nil : context.target.process
             let start=clock.elapsed,result=poster.post(stroke, to: target)
             timing.eventPost += clock.elapsed-start;return result
@@ -89,9 +92,16 @@ enum UnicodeChunks {
             // 範囲を照合できない入力欄には確定文を一度だけ貼り付ける。
             guard edit.deleteCount==0 else {return acknowledgment(false)}
             guard !edit.insertion.isEmpty else {return acknowledgment(true)}
-            let pasted=await pasteFinalText(edit.insertion,authorize:{await ready() != nil},issue:{post(.paste(context.target.process))})
-            if pasted {inserted=edit.insertion}
-            return acknowledgment(pasted)
+            guard current() else { return acknowledgment(false) }
+            let snapshot = clipboardSnapshot()
+            guard await ready() != nil, case .staged(let restore) = stageForPaste(edit.insertion, snapshot: snapshot) else {
+                return acknowledgment(false)
+            }
+            defer { restore() }
+            guard post(.paste(context.target.process)) else { return acknowledgment(false) }
+            inserted = edit.insertion
+            try? await clock.sleep(for: .milliseconds(150))
+            return acknowledgment(true)
         }
         if let prompt = context.rexPrompt {
             guard edit.deleteCount <= prompt.text.count, !edit.insertion.unicodeScalars.contains(where: {
@@ -114,13 +124,23 @@ enum UnicodeChunks {
            (change.replacement+change.preservedSuffix).utf16.elementsEqual(edit.insertion.utf16),
            let replacer=focus as? any LocalizedTextReplacing {
             let start=clock.elapsed
+            // コピー元の応答待ちに入力欄や選択範囲が変わり得るため、読み出しはAX照合の前に済ませる。
+            guard current() else { return acknowledgment(false) }
+            let snapshot = change.replacement.utf16.count > 16 ? clipboardSnapshot() : nil
             var restoreClipboard: (() -> Void)?
             let report=await replacer.replaceReporting(change,context:context,permit:permit,emit:{
                 guard permit(), !Task.isCancelled, edit.deleteCount > 0 || !edit.insertion.isEmpty else { return false }
-                if change.replacement.utf16.count > 16 {
-                    guard let restore = self.stageForPaste(change.replacement) else { return false }
-                    restoreClipboard = restore
-                    return post(.paste(context.target.process))
+                if let snapshot {
+                    switch self.stageForPaste(change.replacement, snapshot: snapshot) {
+                    case .staged(let restore):
+                        restoreClipboard = restore
+                        return post(.paste(context.target.process))
+                    case .cannotSave:
+                        // 退避できないコピーは触らず、AXで照合した音声入力範囲にだけ全文を一度送る。
+                        guard axFocus != nil, change.dictationBounds != nil else { return false }
+                        return post(.unicode(change.replacement))
+                    case .failed: return false
+                    }
                 }
                 return post(change.replacement.isEmpty ? .backspace : .unicode(change.replacement))
             })
@@ -173,24 +193,30 @@ enum UnicodeChunks {
         costs.recordOrdinary(milliseconds:milliseconds(clock.elapsed-ordinaryStart),strokes:edit.deleteCount+chunks.count)
         return acknowledgment(true)
     }
-    private func pasteFinalText(_ text:String,authorize:() async -> Bool,issue:()->Bool) async -> Bool {
-        guard await authorize(), let restore = stageForPaste(text) else { return false }
-        defer { restore() }
-        guard issue() else { return false }
-        try? await clock.sleep(for:.milliseconds(150))
-        return true
+    private struct ClipboardSnapshot {
+        let changeCount: Int
+        let items: [NSPasteboardItem]?
     }
-    private func stageForPaste(_ text: String) -> (() -> Void)? {
-        let originalChange=pasteboard.changeCount
-        var saved:[NSPasteboardItem]=[]
-        for item in pasteboard.pasteboardItems ?? [] {
-            let copy=NSPasteboardItem()
+    private func clipboardSnapshot() -> ClipboardSnapshot {
+        let changeCount = pasteboard.changeCount
+        let unavailable = ClipboardSnapshot(changeCount: changeCount, items: nil)
+        guard let items = pasteboard.pasteboardItems else { return unavailable }
+        var saved: [NSPasteboardItem] = []
+        for item in items {
+            let copy = NSPasteboardItem()
             for type in item.types {
-                guard let data=item.data(forType:type),copy.setData(data,forType:type) else {return nil}
+                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return unavailable }
             }
             saved.append(copy)
         }
-        guard pasteboard.changeCount==originalChange else {return nil}
+        return .init(changeCount: changeCount, items: saved)
+    }
+    private enum PastePreparation {
+        case staged(() -> Void), cannotSave, failed
+    }
+    private func stageForPaste(_ text: String, snapshot: ClipboardSnapshot) -> PastePreparation {
+        guard pasteboard.changeCount == snapshot.changeCount else { return .failed }
+        guard let saved = snapshot.items else { return .cannotSave }
         pasteboard.clearContents()
         let staged=pasteboard.setString(text,forType:.string)
         let stagedChange=pasteboard.changeCount
@@ -200,8 +226,8 @@ enum UnicodeChunks {
                 if !saved.isEmpty {_=pasteboard.writeObjects(saved)}
             }
         }
-        guard staged else { restore(); return nil }
-        return restore
+        guard staged else { restore(); return .failed }
+        return .staged(restore)
     }
     private func milliseconds(_ duration:Duration)->Double {
         Double(duration.components.seconds)*1000+Double(duration.components.attoseconds)/1_000_000_000_000_000

@@ -4,22 +4,12 @@ import Foundation
 
 public typealias CohereNanoModel = CohereModel
 
-@MainActor public final class CohereModel {
+@MainActor public final class CohereModel: LocalSpeechModel {
     public enum Variant:Sendable {case nano, full, speechCPP, speechCPPNano}
-    public private(set) var status:ModelStatus = .missing {
-        didSet {if status != oldValue {onChange?()}}
-    }
-    public var onChange:(()->Void)?
     public var useCleanTranscript=false
-    public private(set) var downloadProgress:Double? {
-        didSet {if downloadProgress != oldValue {onChange?()}}
-    }
-    private let assets:CohereModelAssets
     private let recognizer:any CohereTranscribing
-    private var task:Task<Void,Never>?
 
     public init(_ variant:Variant = .nano, speechCPPExecutable:URL? = nil) {
-        assets=CohereModelAssets(variant)
         switch variant {
         case .nano, .full:
             recognizer=CohereRecognizer(variant:variant)
@@ -28,6 +18,7 @@ public typealias CohereNanoModel = CohereModel
             let filename=variant == .speechCPPNano ? CohereModelAssets.speechCPPNanoFilename : CohereModelAssets.speechCPPFilename
             recognizer=SpeechCPPRecognizer(executable:executable,modelFilename:filename)
         }
+        super.init(assets: CohereModelAssets(variant), loader: recognizer)
     }
 
     /// Voice と音声入力で同じ検証済み GGUF を使い、二重取得を避ける。
@@ -43,13 +34,42 @@ public typealias CohereNanoModel = CohereModel
         return nil
     }
 
+    public func transcribe(_ samples:[Float]) async throws -> String {
+        try await recognizer.transcribe(samples,clean:useCleanTranscript)
+    }
+
+}
+
+protocol SpeechModelLoader: Sendable {
+    func load(from directory: URL) async throws
+    func close() async
+}
+
+@MainActor public class LocalSpeechModel {
+    public private(set) var status:ModelStatus = .missing {
+        didSet {if status != oldValue {onChange?()}}
+    }
+    public var onChange:(()->Void)?
+    public private(set) var downloadProgress:Double? {
+        didSet {if downloadProgress != oldValue {onChange?()}}
+    }
+    private let assets:CohereModelAssets
+    private let loader:any SpeechModelLoader
+    private var task:Task<Void,Never>?
+
+    init(assets: CohereModelAssets, loader: any SpeechModelLoader) {
+        self.assets = assets
+        self.loader = loader
+    }
+
     public func prepareIfInstalled() {
+        if unloading { prepareAgain = true; return }
         guard status == .missing,assets.installed else {return}
         prepare(downloading:false)
     }
 
     public func download() {
-        guard status == .missing || status == .failed else {return}
+        guard !unloading, status == .missing || status == .failed else {return}
         prepare(downloading:!assets.installed || status == .failed)
     }
 
@@ -66,31 +86,48 @@ public typealias CohereNanoModel = CohereModel
                     try Task.checkCancellation()
                     status = .preparing
                 }
-                try await recognizer.load(from:assets.directory)
+                try await loader.load(from:assets.directory)
                 try Task.checkCancellation()
                 status = .installed
-            } catch is CancellationError {status = .missing}
-            catch {status = .failed}
+            } catch {
+                if !unloading { status = Task.isCancelled ? .missing : .failed }
+            }
         }
     }
 
     private func updateDownloadProgress(_ value:Double) {downloadProgress=value}
 
-    public func transcribe(_ samples:[Float]) async throws -> String {
-        try await recognizer.transcribe(samples,clean:useCleanTranscript)
+    // 切り替え直後に再選択されたら、解放完了後に改めて準備する。
+    private var releaseTask: Task<Void, Never>?
+    private var unloading: Bool { releaseTask != nil }
+    private var prepareAgain = false
+
+    public func unload() {
+        prepareAgain = false
+        guard !unloading, status != .missing else { return }
+        let previous = task
+        status = .preparing
+        previous?.cancel()
+        releaseTask = Task {
+            await previous?.value
+            await loader.close()
+            releaseTask = nil
+            status = .missing
+            if prepareAgain { prepareIfInstalled() }
+        }
     }
 
     public func close() async {
+        prepareAgain = false
+        if let releaseTask { await releaseTask.value; return }
         task?.cancel()
         await task?.value
-        await recognizer.close()
+        await loader.close()
     }
 }
 
-protocol CohereTranscribing: Sendable {
-    func load(from directory: URL) async throws
+protocol CohereTranscribing: SpeechModelLoader {
     func transcribe(_ samples: [Float], clean: Bool) async throws -> String
-    func close() async
 }
 
 private actor CohereRecognizer: CohereTranscribing {

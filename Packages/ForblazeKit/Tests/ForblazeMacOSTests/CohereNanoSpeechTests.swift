@@ -254,3 +254,82 @@ extension CohereNanoSpeechTests {
         #expect(CohereFinalizer.join("Swift", "UI") == "Swift UI")
     }
 }
+
+private actor HaasProbe: StreamingRecognizer {
+    var samples: [Float] = []
+    var terms: [String] = []
+    var finishes = 0
+
+    func recognize(_ audio: AsyncThrowingStream<[Float], Error>, terms: [String],
+                   preview: @Sendable (String, Int) async -> Void) async throws -> String {
+        self.terms = terms
+        for try await frame in audio {
+            samples += frame
+            await preview("途中", samples.count)
+        }
+        try Task.checkCancellation()
+        finishes += 1
+        return "途中と末尾"
+    }
+}
+
+@MainActor struct HaasSpeechTests {
+    @Test func incrementalAudioAndSingleFinal() async throws {
+        let mic = TestMicrophone(), probe = HaasProbe()
+        let backend = HaasSpeechBackend(clock: MonotonicSessionClock(), capture: mic, recognizer: probe)
+        let id = SessionID()
+        let results = try await backend.prepare(session: id, farField: false, vocabulary: .init(terms: ["Forblaze"]))
+        var received: [RecognitionResult] = []
+        let read = Task { for try await result in results { received.append(result) } }
+        try backend.startCapture(bufferSize: .standard)
+        let head = [Float](repeating: 0.1, count: 16_000)
+        let tail = [Float](repeating: 0.2, count: 3_200)
+        mic.feed(head)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while received.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(received.first?.isFinal == false)
+        mic.feed(tail)
+        await backend.stopCapture()
+        try await backend.finalize()
+        try await read.value
+        #expect(received.map(\.text) == ["途中", "途中と末尾"])
+        #expect(received.last?.isFinal == true)
+        #expect(received.last?.range == AudioRange(0, 1.2))
+        #expect(received.first?.segment == received.last?.segment)
+        #expect(await probe.samples == head + tail)
+        #expect(await probe.terms == ["Forblaze"])
+        #expect(await probe.finishes == 1)
+        await backend.cancel()
+    }
+
+    @Test func cancelDoesNotPublishAndNextRecordingStartsFresh() async throws {
+        let mic = TestMicrophone(), probe = HaasProbe()
+        let backend = HaasSpeechBackend(clock: MonotonicSessionClock(), capture: mic, recognizer: probe)
+        let first = try await backend.prepare(session: SessionID(), farField: false, vocabulary: .init())
+        try backend.startCapture(bufferSize: .standard)
+        mic.feedAudio()
+        await backend.cancel()
+        #expect(!mic.isRunning)
+        for try await item in first { #expect(!item.isFinal) }
+
+        let id = SessionID()
+        let second = try await backend.prepare(session: id, farField: false, vocabulary: .init())
+        try backend.startCapture(bufferSize: .standard)
+        mic.feed([Float](repeating: 0.1, count: 4_000))
+        await backend.stopCapture()
+        try await backend.finalize()
+        var items: [RecognitionResult] = []
+        for try await item in second { items.append(item) }
+        #expect(items.count == 1)
+        #expect(items.first?.session == id && items.first?.isFinal == true)
+        #expect(items.first?.range == AudioRange(0, 0.25))
+        await backend.cancel()
+    }
+
+    @Test func independentOfAppleRecognition() {
+        let availability = Availability(permissions: [.inputMonitoring: .granted, .accessibility: .granted,
+            .microphone: .granted, .speech: .denied], model: .installed, eventTap: .available, speechEngine: .haas)
+        #expect(availability.canStart)
+        #expect(!SpeechEngine.haas.usesSpeechCPP)
+    }
+}

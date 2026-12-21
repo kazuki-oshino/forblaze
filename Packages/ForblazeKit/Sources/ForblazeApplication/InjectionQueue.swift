@@ -93,7 +93,7 @@ public struct TextIssueTiming:Sendable {
     private let context:InjectionContext
     private let metrics:InputLatencyMetrics?
     private let policy:InputPresentationPolicy
-    private var dictationBounds: DictationTextBounds?
+    private(set) var dictationBounds: DictationTextBounds?
     private var previewsStopped = false
     public var onFailure:((SessionFailure)->Void)?
     public var onAcknowledgment:((TextAcknowledgment)->Void)?

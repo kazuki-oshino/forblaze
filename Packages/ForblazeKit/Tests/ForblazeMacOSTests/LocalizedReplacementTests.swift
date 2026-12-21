@@ -124,9 +124,11 @@ private final class LastMomentFocusProbe:FocusProbe {
     var calls: [TextStroke] = []
     init(access: RangeAccess, board: NSPasteboard) { self.access = access; self.board = board }
     var targets: [Int32?] = []
+    var rejectPost = false
     func post(_ stroke: TextStroke, to target: Int32?) -> Bool {
         targets.append(target)
         calls.append(stroke)
+        guard !rejectPost else { return false }
         switch stroke {
         case .unicode(let text): return access.post(text)
         case .paste: return board.string(forType: .string).map(access.post) ?? false
@@ -145,6 +147,59 @@ private final class LastMomentFocusProbe:FocusProbe {
 }
 
 struct LocalizedReplacementTests {
+    enum CorrectionTarget: CaseIterable { case original, otherField, secure, otherApp }
+    @MainActor @Test(arguments: CorrectionTarget.allCases)
+    func observesTheSameAXFieldAfterAnUnchangedFinal(_ target: CorrectionTarget) async throws {
+        final class Clock: SessionClock {
+            var elapsed = Duration.zero
+            func sleep(for duration: Duration) async throws { elapsed += duration }
+        }
+        actor Dictionary: DictionaryStore {
+            func load() -> DictionarySnapshot { .init(samples: "", personal: "誤字 => 正字") }
+            func save(_ text: String) {}
+        }
+        let access = RangeAccess(text: "前🙂後", caret: 3)
+        var process: Int32 = 1
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access), process: { process }, clock: MonotonicSessionClock())
+        let board = NSPasteboard.withUniqueName()
+        let poster = RangePoster(access: access, board: board)
+        let sink = CGEventTextSink(focus: focus, poster: poster, clock: MonotonicSessionClock(), pasteboard: board)
+        let input = LiveInputSession(focus: focus, dictionary: Dictionary(), sink: sink, clock: Clock())
+        input.defersPublicationUntilStop = { true }
+        var changes: [String] = []
+        input.onCorrection = { _, before, after in changes += [before, after] }
+        var state = SessionState()
+        let id = SessionID(), segment = SegmentID()
+        _ = state.handle(.toggle(id)); input.update(state)
+        let epoch = try await input.prepare(session: id)
+        _ = state.handle(.prepared(id, epoch)); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "誤字", isFinal: false))
+        await input.drain()
+        _ = state.handle(.toggle(SessionID())); input.update(state)
+        input.receive(.init(session: id, segment: segment, range: .init(0, 1), text: "誤字", isFinal: true))
+        try await input.publishFinalText()
+        await input.drain()
+        _ = state.handle(.finalized(id)); input.update(state)
+        let (stopped, finish) = AsyncStream<Void>.makeStream()
+        let previous = focus.onChange
+        focus.onChange = { snapshot in
+            previous?(snapshot)
+            if snapshot.invalidation != nil { finish.finish() }
+        }
+        await input.close()
+        input.manualEdit()
+        access.state.withLock {
+            $0.text = .init(value: "前🙂政治後", selection: NSRange(location: 5, length: 0), selectedText: "")
+            if target == .otherField { $0.focused = 2 }
+            if target == .secure { $0.capability = .protected }
+        }
+        if target == .otherApp { process = 2 }
+        for await _ in stopped {}
+        #expect(changes == (target == .original ? ["正字", "政治"] : []))
+        #expect(poster.calls == [.unicode("正字")])
+        #expect(access.state.withLock { $0.selections.isEmpty && $0.text.value == "前🙂政治後" })
+    }
+
     @Test func rexRecognizesVisibleAgentPrompts() {
         let codex = "\n\n  GPT-6.3-Astra medium fast · forblaze · main · Ready · Context 0% used · weekly 99% left\n ⚠ 3 warnings · f2 to view"
         let claude = "\n────────────\n  Opus 5.5 │ 5h          0% │ 7d          0%\n  ⏵⏵ auto mode on (shift+tab to cycle)"
@@ -230,6 +285,67 @@ struct LocalizedReplacementTests {
         #expect(access.state.withLock { $0.selections } == (selectable ? [.init(location: before.utf16.count, length: 4)] : []))
         #expect(board.string(forType: .string) == "元のコピー")
         await input.close()
+    }
+
+    enum ClipboardCase: CaseIterable {
+        case unavailable, copiedAgain, revoked, appChanged, fieldChanged, caretMoved, postFailed, readbackTimeout, pasteOnly, short
+    }
+    @MainActor @Test(arguments: ClipboardCase.allCases)
+    func missingClipboardTextOnlyAllowsOneVerifiedUnicodeEdit(_ scenario: ClipboardCase) async throws {
+        final class MissingText: NSObject, NSPasteboardItemDataProvider {
+            var onRequest: (NSPasteboard?) -> Void = { _ in }
+            func pasteboard(_ board: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+                onRequest(board)
+            }
+        }
+        let before = "前🙂", after = "後", draft = scenario == .pasteOnly ? "" : "途中結果"
+        let final = scenario == .short ? "短い確定文" : "停止後に一度だけ入力する長い確定文です。🇯🇵"
+        let access = RangeAccess(text: before + draft + after, caret: (before + draft).utf16.count)
+        if scenario == .readbackTimeout { access.state.withLock { $0.postDelay = 100 } }
+        var process: Int32 = 1
+        let focus = AXFocusService(probe: NativeFocusProbe(access: access, waitForEdit: {}), process: { process }, clock: MonotonicSessionClock())
+        let snapshot = await focus.prepare()
+        let context = InjectionContext(session: SessionID(), epoch: snapshot.epoch, target: try #require(snapshot.target.id), finalTextOnly: scenario == .pasteOnly)
+        let board = NSPasteboard.withUniqueName(), provider = MissingText(), item = NSPasteboardItem()
+        defer { withExtendedLifetime(provider) { board.releaseGlobally() } }
+        provider.onRequest = { board in
+            if scenario == .short { Issue.record("短い置換でコピー元にデータを要求した") }
+            if scenario == .appChanged { process = 2 }
+            if scenario == .fieldChanged { access.state.withLock { $0.focused = 2 } }
+            if scenario == .caretMoved {
+                access.state.withLock { $0.text = .init(value: $0.text.value, selection: .init(location: 0, length: 0), selectedText: "") }
+            }
+            if scenario == .revoked { access.state.withLock { $0.authorized = false } }
+            if scenario == .copiedAgain {
+                board?.clearContents()
+                board?.setString("新しいコピー", forType: .string)
+            }
+        }
+        item.setDataProvider(provider, forTypes: [.string])
+        item.setData(Data([1,2,3]), forType: .png)
+        try #require(board.writeObjects([item]))
+        let original = board.changeCount
+        let poster = RangePoster(access: access, board: board)
+        poster.rejectPost = scenario == .postFailed
+        let sink = CGEventTextSink(focus: focus, poster: poster, pasteboard: board)
+        let change = LocalizedTextReplacement(expectedTail: draft, replacement: final, preservedSuffix: "", dictationBounds: .init(before: before, after: after))
+        let edit = TextEdit(deleteCount: draft.count, insertion: final, localized: scenario == .pasteOnly ? nil : change)
+        let result = await sink.send(edit, context: context, permit: { access.state.withLock { $0.authorized } })
+        let completed = scenario == .unavailable || scenario == .short
+        let issued = completed || scenario == .readbackTimeout
+        let attempted = issued || scenario == .postFailed
+        #expect(result.inserted == (issued ? final : ""))
+        #expect(result.completed == completed)
+        #expect(poster.calls == (attempted ? [.unicode(final)] : []))
+        #expect(poster.targets == (attempted ? [1] : []))
+        #expect(access.state.withLock { $0.text.value } == before + (issued ? final : draft) + after)
+        if scenario == .copiedAgain {
+            #expect(board.string(forType: .string) == "新しいコピー")
+        } else {
+            #expect(board.changeCount == original)
+            #expect(board.data(forType: .png) == Data([1,2,3]))
+        }
+        await focus.stop()
     }
 
     enum InlineChange: CaseIterable { case append, correction, movedCaret, manualEdit, sent, selectionLost, same, delayed, caretLag, sentSame }

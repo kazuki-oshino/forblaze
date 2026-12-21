@@ -8,6 +8,7 @@ import ForblazeApplication
     public var onSpeak: ((BindingRevision) -> Void)?
     public var onKeyInput: ((KeyInput) -> Void)?
     public var onManualInput: (() -> Void)?
+    public var onEditingKey: (() -> Void)?
     public var onDisabled: (() -> Void)?
     public var preservesRecordingAtPoint: ((CGPoint) -> Bool)?
     public var keysReleased: Bool { pressed.isEmpty }
@@ -43,10 +44,20 @@ import ForblazeApplication
                 action?(input.revision)
             }
         case .pass where input.kind == .down:
+            if Self.isEditingKey(input) { onEditingKey?() }
             onManualInput?()
         case .pass, .consume: break
         }
         return decision
+    }
+    private static func isEditingKey(_ input: KeyInput) -> Bool {
+        let flags = CGEventFlags(rawValue: input.modifiers)
+        if flags.contains(.maskCommand) { return input.code == 9 && !flags.contains(.maskControl) }
+        guard !flags.contains(.maskControl) else { return false }
+        switch input.code {
+        case 0...35, 37...47, 49...51, 93...95, 117: return true
+        default: return false
+        }
     }
     public func processPointer(marker:Int64=0,editing:Bool,location:CGPoint?=nil,isPrimary:Bool=true) -> Bool {
         guard editing,marker != InjectionMarker.value else {return true}

@@ -27,12 +27,13 @@ import ForblazeApplication
         let model=SettingsViewModel(session:app.session,settings:app.settings)
         await model.open()
         model.farField=false;model.sounds=false;model.punctuationCorrection=true;model.forblazeMode=true;model.copyToClipboard=true;model.muteOutputDuringDictation=true
-        model.speechEngine = .cohereSpeechCPP;model.speechCPPCleanTranscript=true
-        let expected=AppSettings(farField:false,sounds:false,punctuationCorrection:true,forblazeMode:true,copyToClipboard:true,muteOutputDuringDictation:true,speechEngine:.cohereSpeechCPP,speechCPPCleanTranscript:true)
+        #expect(!model.learnCorrections)
+        model.speechEngine = .cohereSpeechCPP;model.speechCPPCleanTranscript=true;model.learnCorrections=true
+        let expected=AppSettings(farField:false,sounds:false,punctuationCorrection:true,forblazeMode:true,copyToClipboard:true,muteOutputDuringDictation:true,speechEngine:.cohereSpeechCPP,speechCPPCleanTranscript:true,learnCorrections:true)
         #expect(app.settings.current == expected && store.value == .valid(expected))
         model.cancel();await model.open()
         #expect(!model.farField && !model.sounds && model.punctuationCorrection && model.forblazeMode && model.copyToClipboard && model.muteOutputDuringDictation)
-        #expect(model.speechCPPCleanTranscript)
+        #expect(model.speechCPPCleanTranscript && model.learnCorrections)
         let restored=SettingsCoordinator(trigger:TriggerFake(),store:store)
         #expect(restored.current == expected)
     }

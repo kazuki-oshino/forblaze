@@ -29,7 +29,21 @@ import ForblazeApplication
     func finalize() async throws {}
     func cancel() async throws {}
 }
-private actor PreviewDictionary:DictionaryEditingStore {
+private actor PreviewDictionary:DictionaryEditingStore, CorrectionStore {
+    private var pending: [CorrectionCandidate] = []
+    func candidates() -> [CorrectionCandidate] { pending }
+    func record(_ rule: DictionaryRule, session: SessionID) -> CorrectionCandidate? {
+        let candidate = CorrectionCandidate(rule: rule, count: 2, lastCorrectedAt: Date())
+        pending.append(candidate)
+        return candidate
+    }
+    func accept(_ rule: DictionaryRule) {
+        text += rule.source + " => " + rule.replacement + "\n"
+        dismiss(rule)
+    }
+    func dismiss(_ rule: DictionaryRule) { pending.removeAll { $0.rule == rule } }
+    func resetLearning() { pending = [] }
+
     var text="# よく使う表記\nフォーブレイズ => forblaze\n音声にゅうりょく => 音声入力\nえーぴーあい => API\n"
     var readFailure=false
     func setReadFailure(_ value:Bool) {readFailure=value}
@@ -74,6 +88,7 @@ private actor PreviewDictionary:DictionaryEditingStore {
                 }
                 return event
             }
+            _ = await dictionaryStore.record(.init(source: "コーデックス", replacement: "Codex"), session: .init())
             if CommandLine.arguments.contains("--live") {
                 window.contentView=NSHostingView(rootView:SettingsView(model:model,dictionary:dictionary))
                 return
@@ -84,6 +99,10 @@ private actor PreviewDictionary:DictionaryEditingStore {
                     try await capture(root,name:page.rawValue+(scheme == .dark ? "-dark":"-light"),window:window,output:output)
                 }
             }
+            model.learnCorrections = true
+            try await capture(SettingsView(model:model,dictionary:dictionary,initialPage:.dictionary).environment(\.colorScheme,.light),name:"dictionary-learning",window:window,output:output,size:NSSize(width:820,height:620))
+            await dictionaryStore.resetLearning()
+            model.learnCorrections = false
             for page in [SettingsPage.general,.voice,.permissions] {
                 let root=SettingsView(model:model,dictionary:dictionary,initialPage:page).environment(\.colorScheme,.light)
                 try await capture(root,name:page.rawValue+"-compact",window:window,output:output,size:NSSize(width:820,height:620))
@@ -98,6 +117,14 @@ private actor PreviewDictionary:DictionaryEditingStore {
             store.failNext=true;model.sounds=false
             try await capture(SettingsView(model:model,dictionary:dictionary).environment(\.colorScheme,.light),name:"save-failure",window:window,output:output)
             model.sounds=false
+            model.speechEngine = .haas
+            model.availability.speechEngine = .haas
+            model.availability.model = .missing
+            try await capture(SettingsView(model:model,dictionary:dictionary,initialPage:.voice).environment(\.colorScheme,.light),
+                              name:"voice-haas",window:window,output:output,size:NSSize(width:820,height:620))
+            model.speechEngine = .apple
+            model.availability.speechEngine = .apple
+            model.availability.model = .installed
             model.punctuationCorrection=true;model.punctuationAvailable=false
             try await capture(SettingsView(model:model,dictionary:dictionary,initialPage:.voice).environment(\.colorScheme,.light),name:"voice-warning",window:window,output:output)
             model.availability = .init(permissions:[.microphone:.denied,.speech:.restricted])

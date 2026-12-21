@@ -1,8 +1,8 @@
 import ForblazeCore
 public enum SpeechEngine: String, Codable, CaseIterable, Sendable {
-    case apple, cohereNano, cohereFull, cohereSpeechCPP, cohereSpeechCPPNano
+    case apple, cohereNano, cohereFull, cohereSpeechCPP, cohereSpeechCPPNano, haas
 
-    public var usesAppleSpeech:Bool {self != .cohereNano}
+    public var usesAppleSpeech:Bool {self != .cohereNano && self != .haas}
     public var usesSpeechCPP:Bool {self == .cohereSpeechCPP || self == .cohereSpeechCPPNano}
 }
 
@@ -18,16 +18,18 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var speechBufferSize:SpeechBufferSize
     public var balancedInput:Bool
     public var speechEngine: SpeechEngine
+    public var learnCorrections:Bool
     public var speechCPPCleanTranscript:Bool
-    public init(binding: TriggerBinding = .defaultBinding, farField: Bool = true, sounds: Bool = true,punctuationCorrection:Bool=false,forblazeMode:Bool=false,copyToClipboard:Bool=false,prewarmRecognition:Bool=false,speechBufferSize:SpeechBufferSize = .standard,balancedInput:Bool=false,muteOutputDuringDictation:Bool=false,speechEngine:SpeechEngine = .apple,speechCPPCleanTranscript:Bool=false) {
+    public init(binding: TriggerBinding = .defaultBinding, farField: Bool = true, sounds: Bool = true,punctuationCorrection:Bool=false,forblazeMode:Bool=false,copyToClipboard:Bool=false,prewarmRecognition:Bool=false,speechBufferSize:SpeechBufferSize = .standard,balancedInput:Bool=false,muteOutputDuringDictation:Bool=false,speechEngine:SpeechEngine = .apple,speechCPPCleanTranscript:Bool=false,learnCorrections:Bool=false) {
         self.binding = binding; self.farField = farField; self.sounds = sounds;self.punctuationCorrection=punctuationCorrection;self.forblazeMode=forblazeMode
         self.copyToClipboard=copyToClipboard
         self.prewarmRecognition=prewarmRecognition;self.speechBufferSize=speechBufferSize;self.balancedInput=balancedInput
         self.muteOutputDuringDictation=muteOutputDuringDictation
         self.speechEngine=speechEngine
         self.speechCPPCleanTranscript=speechCPPCleanTranscript
+        self.learnCorrections=learnCorrections
     }
-    private enum CodingKeys:String,CodingKey {case binding,farField,sounds,punctuationCorrection,forblazeMode,copyToClipboard,prewarmRecognition,speechBufferSize,balancedInput,muteOutputDuringDictation,speechEngine,speechCPPCleanTranscript}
+    private enum CodingKeys:String,CodingKey {case binding,farField,sounds,punctuationCorrection,forblazeMode,copyToClipboard,prewarmRecognition,speechBufferSize,balancedInput,muteOutputDuringDictation,speechEngine,speechCPPCleanTranscript,learnCorrections}
     public init(from decoder:any Decoder) throws {
         let values=try decoder.container(keyedBy:CodingKeys.self)
         binding=try values.decode(TriggerBinding.self,forKey:.binding)
@@ -41,11 +43,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         speechBufferSize=try values.decodeIfPresent(SpeechBufferSize.self,forKey:.speechBufferSize) ?? .standard
         balancedInput=try values.decodeIfPresent(Bool.self,forKey:.balancedInput) ?? false
         speechEngine=try values.decodeIfPresent(SpeechEngine.self,forKey:.speechEngine) ?? .apple
+        learnCorrections=try values.decodeIfPresent(Bool.self,forKey:.learnCorrections) ?? false
         speechCPPCleanTranscript=try values.decodeIfPresent(Bool.self,forKey:.speechCPPCleanTranscript) ?? false
     }
     public var isValid: Bool { binding.isValid }
 }
-public enum SettingsOption: Sendable { case farField, sounds, punctuationCorrection, forblazeMode, copyToClipboard,prewarmRecognition,balancedInput,muteOutputDuringDictation,speechCPPCleanTranscript }
+public enum SettingsOption: Sendable { case farField, sounds, punctuationCorrection, forblazeMode, copyToClipboard,prewarmRecognition,balancedInput,muteOutputDuringDictation,speechCPPCleanTranscript,learnCorrections }
 public enum StoredSettings: Equatable, Sendable { case missing, valid(AppSettings), invalid }
 @MainActor public protocol SettingsStore: AnyObject {
     func load() throws -> StoredSettings
@@ -58,6 +61,7 @@ public enum StoredSettings: Equatable, Sendable { case missing, valid(AppSetting
     var onSpeak: ((BindingRevision) -> Void)? { get set }
     var onKeyInput: ((KeyInput) -> Void)? { get set }
     var onManualInput: (() -> Void)? {get set}
+    var onEditingKey: (() -> Void)? {get set}
     func start() throws
     func stop()
     func setEnabled(_ enabled: Bool)
@@ -137,6 +141,7 @@ public enum SettingsFailure: Error, Equatable, Sendable {
         case .copyToClipboard:next.copyToClipboard=enabled
         case .prewarmRecognition:next.prewarmRecognition=enabled
         case .balancedInput:next.balancedInput=enabled
+        case .learnCorrections:next.learnCorrections=enabled
         case .speechCPPCleanTranscript:next.speechCPPCleanTranscript=enabled
         }
         persist(next)
@@ -204,4 +209,5 @@ public extension TriggerService {
     var onVoice: ((BindingRevision) -> Void)? { get { nil } set {} }
     var onSpeak: ((BindingRevision) -> Void)? { get { nil } set {} }
     var onManualInput:(()->Void)? {get {nil} set {}}
+    var onEditingKey:(()->Void)? {get {nil} set {}}
 }

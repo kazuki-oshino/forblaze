@@ -40,6 +40,10 @@ import ForblazeCore
         send(.toggle(SessionID()))
     }
     public func send(_ event: SessionEvent) {
+        if case .interrupt = event {
+            input?.cancelCorrectionObservation()
+            if state.phase == .idle { return }
+        }
         let previous=state
         let effects = state.handle(event)
         input?.update(state)

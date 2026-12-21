@@ -26,9 +26,12 @@ import ForblazeApplication
             guard let preferences=settings?.current else {return false}
             return preferences.speechEngine == .apple && preferences.punctuationCorrection
         }
-        let usesCohere = { [weak settings] in (settings?.current?.speechEngine ?? .apple) != .apple }
-        input?.defersPublicationUntilStop = usesCohere
-        input?.rexPreviewEnabled = { [weak settings] in settings?.current?.speechEngine.usesSpeechCPP == true }
+        let usesFinalTranscript = { [weak settings] in (settings?.current?.speechEngine ?? .apple) != .apple }
+        input?.defersPublicationUntilStop = usesFinalTranscript
+        input?.rexPreviewEnabled = { [weak settings] in
+            guard let engine = settings?.current?.speechEngine else { return false }
+            return engine.usesSpeechCPP || engine == .haas
+        }
         input?.copyToClipboardEnabled={ [weak settings] in settings?.current?.copyToClipboard ?? false }
         input?.balancedInputEnabled={ [weak settings] in
             guard let preferences=settings?.current else {return false}
@@ -40,7 +43,7 @@ import ForblazeApplication
         session.onChange={ [weak self] state in
             guard let self else {return}
             if state.phase == .idle {self.restoreOutputVolume()}
-            let showPreview = usesCohere() && input?.previewsInField != true && state.phase != .preparing
+            let showPreview = usesFinalTranscript() && input?.previewsInField != true && state.phase != .preparing
             self.model.update(state:state,preview:showPreview ? self.session.preview:nil,canCopyRecovery:input?.hasRecoveryText ?? false)
             self.onChange?()
         }
@@ -81,9 +84,31 @@ import ForblazeApplication
             voice?.toggleSpeak()
         }
         trigger.onKeyInput={ [weak settings] in settings?.receive($0) }
-        trigger.onManualInput={ [weak session] in session?.send(usesCohere() ? .finishForRecovery(nil) : .manualInput) }
+        trigger.onEditingKey={ [weak session, weak input] in
+            if session?.state.phase == .idle { input?.manualEdit() }
+        }
+        trigger.onManualInput={ [weak session] in
+            guard session?.state.phase != .idle else { return }
+            session?.send(usesFinalTranscript() ? .finishForRecovery(nil) : .manualInput)
+        }
         settings.restoreAtStartup()
     }
+    func configureLearning(input: LiveInputSession, dictionary: DictionaryEditorModel,
+                           propose: @escaping (CorrectionCandidate) -> Void) {
+        guard settings.current?.learnCorrections == true, settings.current?.speechEngine != .apple else {
+            input.onCorrection = nil
+            return
+        }
+        input.onCorrection = { [weak self, weak dictionary] id, original, edited in
+            Task { @MainActor in
+                guard let self, let dictionary, self.settings.current?.learnCorrections == true,
+                      let proposal = await dictionary.recordCorrection(id, from: original, to: edited),
+                      self.settings.current?.learnCorrections == true, self.session.state.phase == .idle else { return }
+                propose(proposal)
+            }
+        }
+    }
+
     func restoreOutputVolume() {
         pendingSilence=nil
         outputVolume?.restore()

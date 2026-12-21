@@ -4,6 +4,26 @@ import ForblazeCore
 import ForblazeApplication
 @testable import ForblazeMacOS
 @MainActor struct ManualInputTests {
+    @Test func onlyEditingKeysCanBeginCorrectionLearning() {
+        let monitor = CGEventTriggerMonitor()
+        var edits = 0
+        monitor.onEditingKey = { edits += 1 }
+        _ = monitor.processPointer(editing: true)
+        for code: UInt16 in [36, 48, 53, 100, 123, 124, 125, 126] {
+            _ = monitor.process(.init(.down, code))
+            _ = monitor.process(.init(.up, code))
+        }
+        _ = monitor.process(.init(.down, 8, modifiers: CGEventFlags.maskCommand.rawValue))
+        _ = monitor.process(.init(.down, 0), marker: InjectionMarker.value)
+        #expect(edits == 0)
+        for code: UInt16 in [0, 37, 51, 117] {
+            _ = monitor.process(.init(.down, code))
+            _ = monitor.process(.init(.up, code))
+        }
+        _ = monitor.process(.init(.down, 9, modifiers: CGEventFlags.maskCommand.rawValue))
+        #expect(edits == 5)
+    }
+
     @Test func onlyPrimaryClicksOnTheVisiblePanelPreserveRecording() {
         let monitor=CGEventTriggerMonitor()
         var interruptions=0
